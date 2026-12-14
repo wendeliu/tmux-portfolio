@@ -199,7 +199,7 @@ sequenceDiagram
 
 重复申请可复用同一 Agent 的匹配会话，需要独立终端时指定 `reuse:false`。不同接入即使自报同名也不共享权限。接管、授权撤销、策略变更和超时会取消排队请求。接管不会终止已发送给 Bash 的命令。
 
-`shell.send` 普通模式缓冲至换行再提交。`shell.raw` 进入直发模式需审批，退出传入 `on:false`。直发模式无法可靠识别当前交互程序和命令边界。信号支持 SIGINT、EOF、SIGTERM、SIGHUP，后两种结束会话。所有工具及归属约束见[工具清单](plan.md#工具清单)。
+`shell.send` 普通模式缓冲至换行再提交。`shell.raw` 进入直发模式需审批，退出传入 `on:false`。直发模式无法可靠识别当前交互程序和命令边界。信号支持 SIGINT、EOF、SIGTERM、SIGHUP，后两种结束会话。调用 `relay.help` 可查看工具清单，归属与审批规则见 [Agent MCP 使用指南](MCP.md#approval)。
 
 ## 文件与传输
 
@@ -312,4 +312,4 @@ cargo run --locked --example package
 
 真实测试需要回环和 Unix socket 权限，使用临时数据目录、随机端口和私有 tmux。TTY 测试使用 util-linux 的 script。桌面测试需要 Xvfb、xwininfo、dbus-run-session 和 GNOME Terminal。打包工具使用已缓存的 Rust 依赖、tar 及 dpkg-deb，生成本地发行包和校验和。
 
-[融合计划](plan.md) 记录项目范围、原始估算和验收标准。上游 Rust 库与许可见 [tmux-mcp-rs](vendor/tmux-mcp/README.md)。
+上游 Rust 库与许可见 [tmux-mcp-rs](vendor/tmux-mcp/README.md)。

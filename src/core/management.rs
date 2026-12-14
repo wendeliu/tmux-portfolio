@@ -54,8 +54,17 @@ impl Core {
         else {
             return false;
         };
-        std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
-            .is_ok_and(|p| p.trim().is_empty())
+        #[cfg(target_os = "linux")]
+        return std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+            .is_ok_and(|p| p.trim().is_empty());
+        #[cfg(target_os = "macos")]
+        return tokio::process::Command::new("/usr/bin/pgrep")
+            .args(["-P", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|status| status.code() == Some(1));
     }
     fn apply_policy(&mut self, config: Config) -> Result<Value> {
         let policy = Policy::new(config)?;
@@ -144,7 +153,7 @@ impl Core {
                 let workspaces:Vec<_>=roots.iter().map(|root|json!({"path":root,"enabled":self.policy.config.allowed(root,"shell.open"),
                     "healthy":workspace(root).is_ok_and(|s|&s==root),"reviewMode":self.policy.config.mode(root)})).collect();
                 Ok(
-                    json!({"url":self.url,"workspaces":workspaces,"sessions":sessions,"tmux":Path::new("/usr/bin/tmux").is_file(),
+                    json!({"url":self.url,"workspaces":workspaces,"sessions":sessions,"tmux":tmux_mcp_rs::tmux::managed_tmux_program().is_file(),
                     "bash":Path::new("/bin/bash").is_file(),"gnomeTerminal":Path::new("/usr/bin/gnome-terminal").is_file()}),
                 )
             }

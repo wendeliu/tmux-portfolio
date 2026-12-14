@@ -436,7 +436,28 @@ pub async fn execute_tmux_with_socket(args: &[&str], socket: Option<&str>) -> Re
 /// SSH configuration. The caller must own the exact socket. The command's stdin
 /// is closed and output cannot leak into the MCP transport.
 pub async fn execute_managed_tmux_with_socket(args: &[&str], socket: &str) -> Result<String> {
-    execute_managed_tmux_with_program(Path::new("/usr/bin/tmux"), args, socket).await
+    execute_managed_tmux_with_program(managed_tmux_program(), args, socket).await
+}
+
+/// Absolute executable path shared by managed servers, probes and viewers.
+pub fn managed_tmux_program() -> &'static Path {
+    #[cfg(target_os = "macos")]
+    {
+        let paths = [
+            "/opt/homebrew/bin/tmux",
+            "/usr/local/bin/tmux",
+            "/opt/local/bin/tmux",
+        ];
+        paths
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file())
+            .unwrap_or(Path::new(paths[0]))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Path::new("/usr/bin/tmux")
+    }
 }
 
 /// execute_managed_tmux_with_socket 的测试入口，允许注入 tmux 程序路径。
@@ -528,7 +549,7 @@ pub(crate) fn managed_server_absent(error: &Error) -> bool {
 /// Stop only the server addressed by this explicit owned socket, with a finite
 /// timeout. Already-ended servers are a successful, idempotent cleanup.
 pub async fn kill_server(socket: &str) -> Result<()> {
-    kill_server_with_program(Path::new("/usr/bin/tmux"), socket).await
+    kill_server_with_program(managed_tmux_program(), socket).await
 }
 
 /// kill_server 的测试入口，允许注入 tmux 程序路径。
@@ -2359,7 +2380,7 @@ fn new_session_parse_error(output: &str) -> Error {
 /// clean Bash pane. Shell argv and cwd are separate arguments, never shell text.
 /// The manager owns rollback if creation succeeds but later attachment fails.
 pub async fn create_managed_session(name: &str, cwd: &str, socket: &str) -> Result<Session> {
-    create_managed_session_with_program(Path::new("/usr/bin/tmux"), name, cwd, socket).await
+    create_managed_session_with_program(managed_tmux_program(), name, cwd, socket).await
 }
 
 /// create_managed_session 的测试入口，允许注入 tmux 程序路径。

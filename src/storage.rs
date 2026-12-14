@@ -313,10 +313,27 @@ impl Store {
             ..Default::default()
         })?["items"]
             .clone();
-        result["loadAverage"] = json!(std::fs::read_to_string("/proc/loadavg")
-            .unwrap_or_default()
-            .trim());
-        result["network"] = json!(std::fs::read_to_string("/proc/net/dev").unwrap_or_default());
+        #[cfg(target_os = "linux")]
+        {
+            result["loadAverage"] = json!(std::fs::read_to_string("/proc/loadavg")
+                .unwrap_or_default()
+                .trim());
+            result["network"] = json!(std::fs::read_to_string("/proc/net/dev").unwrap_or_default());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let read_stat = |program, args: &[&str]| {
+                std::process::Command::new(program)
+                    .args(args)
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+                    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+                    .unwrap_or_default()
+            };
+            result["loadAverage"] = json!(read_stat("/usr/sbin/sysctl", &["-n", "vm.loadavg"]));
+            result["network"] = json!(read_stat("/usr/sbin/netstat", &["-ibn"]));
+        }
         Ok(result)
     }
 }

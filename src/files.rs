@@ -1,7 +1,7 @@
 use crate::{core::uid, terminal::Record};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags, ResolveFlags};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags, Stat};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,7 +17,10 @@ const CHUNK: usize = 128 * 1024;
 fn value<'a>(a: &'a Value, k: &str) -> Result<&'a str> {
     a[k].as_str().context("MISSING_ARGUMENT")
 }
+#[cfg(target_os = "linux")]
 fn open(dir: &File, path: &Path, flags: OFlags) -> Result<File> {
+    use rustix::fs::ResolveFlags;
+
     // openat2 rejects O_NONBLOCK combined with O_PATH.
     let flags = if flags.contains(OFlags::PATH) {
         flags
@@ -32,6 +35,49 @@ fn open(dir: &File, path: &Path, flags: OFlags) -> Result<File> {
         ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
     )?
     .into())
+}
+#[cfg(target_os = "linux")]
+fn metadata(dir: &File, path: &Path) -> Result<Stat> {
+    Ok(fs::fstat(open(dir, path, OFlags::PATH)?)?)
+}
+#[cfg(target_os = "macos")]
+fn validate_component(path: &Path) -> Result<()> {
+    // Each open is relative to the previously verified directory descriptor.
+    ensure!(
+        path.components().next().is_some_and(|part| {
+            matches!(part, Component::Normal(_) | Component::CurDir)
+                && part.as_os_str() == path.as_os_str()
+        }),
+        "INVALID_PATH"
+    );
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+fn open(dir: &File, path: &Path, flags: OFlags) -> Result<File> {
+    validate_component(path)?;
+    let file: File = fs::openat(
+        dir,
+        path,
+        flags | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?
+    .into();
+    ensure!(
+        file.metadata()?.dev() == dir.metadata()?.dev(),
+        "INVALID_PATH"
+    );
+    Ok(file)
+}
+#[cfg(target_os = "macos")]
+fn metadata(dir: &File, path: &Path) -> Result<Stat> {
+    validate_component(path)?;
+    let stat = fs::statat(dir, path, AtFlags::SYMLINK_NOFOLLOW)?;
+    ensure!(
+        FileType::from_raw_mode(stat.st_mode) != FileType::Symlink
+            && stat.st_dev == fs::fstat(dir)?.st_dev,
+        "INVALID_PATH"
+    );
+    Ok(stat)
 }
 fn target(r: &Record, a: &Value, parents: bool) -> Result<(File, String)> {
     let root = Path::new(&r.info.cwd);
@@ -105,9 +151,12 @@ fn remove(
         policy.assess(root, "fs.rm", &arg)?.decision != "deny",
         "BLACKLISTED"
     );
-    let m = open(dir, Path::new(name), OFlags::PATH)?.metadata()?;
-    ensure!(m.is_file() || m.is_dir(), "INVALID_PATH");
-    if m.is_dir() && recursive {
+    let kind = FileType::from_raw_mode(metadata(dir, Path::new(name))?.st_mode);
+    ensure!(
+        matches!(kind, FileType::RegularFile | FileType::Directory),
+        "INVALID_PATH"
+    );
+    if kind == FileType::Directory && recursive {
         let child = open(dir, Path::new(name), OFlags::RDONLY | OFlags::DIRECTORY)?;
         for entry in fs::Dir::read_from(&child)? {
             let entry = entry?;
@@ -123,7 +172,7 @@ fn remove(
     fs::unlinkat(
         dir,
         name,
-        if m.is_dir() {
+        if kind == FileType::Directory {
             AtFlags::REMOVEDIR
         } else {
             AtFlags::empty()
@@ -156,7 +205,7 @@ impl Staging {
             tmp,
             name,
             file,
-            mode: Mode::from_bits_truncate(mode as u32),
+            mode: Mode::from_bits_truncate(mode as _),
             overwrite: a["overwrite"] == true,
         })
     }
@@ -346,9 +395,10 @@ impl Transfers {
         let path = Path::new(&name);
         match tool {
             "fs.stat" => {
-                let m = open(&dir, path, OFlags::PATH)?.metadata()?;
+                let m = metadata(&dir, path)?;
+                let directory = FileType::from_raw_mode(m.st_mode) == FileType::Directory;
                 return Ok(
-                    json!({"path":out,"directory":m.is_dir(),"isDirectory":m.is_dir(),"isSymlink":false,"size":m.len(),"mtime":m.mtime(),"mode":format!("{:o}",m.mode())}),
+                    json!({"path":out,"directory":directory,"isDirectory":directory,"isSymlink":false,"size":m.st_size,"mtime":m.st_mtime,"mode":format!("{:o}",m.st_mode)}),
                 );
             }
             "fs.list" => {

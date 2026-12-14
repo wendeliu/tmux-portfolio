@@ -16,6 +16,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use tmux_mcp_rs::tmux::managed_tmux_program;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, UnixListener},
@@ -55,11 +56,26 @@ fn socket() -> Result<PathBuf> {
     private(&dir)?;
     Ok(dir.join("admin.sock"))
 }
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> Result<u32> {
+    Ok(rustix::net::sockopt::socket_peercred(stream)?.uid.as_raw())
+}
+#[cfg(target_os = "macos")]
+fn peer_uid(stream: &UnixStream) -> Result<u32> {
+    use std::os::fd::AsRawFd;
+
+    let (mut uid, mut gid) = (0, 0);
+    // The connected stream owns the descriptor, and both output pointers are valid.
+    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(uid)
+}
 pub fn request(action: Admin) -> Result<Value> {
     let mut stream =
         UnixStream::connect(socket()?).context("cannot reach service, run tmux-profolio serve")?;
     ensure!(
-        rustix::net::sockopt::socket_peercred(&stream)?.uid == geteuid(),
+        peer_uid(&stream)? == geteuid().as_raw(),
         "invalid service uid"
     );
     stream.set_read_timeout(Some(Duration::from_secs(20)))?;
@@ -138,12 +154,19 @@ pub fn start(port: Option<u16>, background: bool) -> Result<()> {
             env::remove_var(key);
         }
     }
+    #[cfg(target_os = "linux")]
     env::set_var("PATH", "/usr/bin:/bin");
+    #[cfg(target_os = "macos")]
+    env::set_var(
+        "PATH",
+        "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/opt/local/bin",
+    );
     env::set_var("SHELL", "/bin/bash");
     env::set_var("TERM", "xterm-256color");
     ensure!(
-        Path::new("/usr/bin/tmux").is_file() && Path::new("/bin/bash").is_file(),
-        "install tmux and Bash first"
+        managed_tmux_program().is_file() && Path::new("/bin/bash").is_file(),
+        "install tmux and Bash first (expected tmux at {})",
+        managed_tmux_program().display()
     );
     tokio::runtime::Runtime::new()?.block_on(serve(port))
 }

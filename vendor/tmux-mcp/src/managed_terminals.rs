@@ -124,7 +124,7 @@ impl Default for Programs {
     /// 生产默认值：固定系统路径的 tmux 与 GNOME Terminal，5 秒 launch/attach 超时。
     fn default() -> Self {
         Self {
-            tmux: PathBuf::from("/usr/bin/tmux"),
+            tmux: tmux::managed_tmux_program().into(),
             terminal: PathBuf::from("/usr/bin/gnome-terminal"),
             launch_timeout: Duration::from_secs(5),
             attach_timeout: Duration::from_secs(5),
@@ -1231,13 +1231,18 @@ fn private_socket_directory() -> Result<(PathBuf, String)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let directory = tempfile::Builder::new()
+        let mut builder = tempfile::Builder::new();
+        builder
             .prefix("tmux-mcp-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()
-            .map_err(|error| Error::Tmux {
-                message: format!("cannot create private terminal directory: {error}"),
-            })?;
+            .permissions(std::fs::Permissions::from_mode(0o700));
+        // The per-user macOS temp directory can exceed sockaddr_un's pathname limit.
+        #[cfg(target_os = "macos")]
+        let directory = builder.tempdir_in("/private/tmp");
+        #[cfg(not(target_os = "macos"))]
+        let directory = builder.tempdir();
+        let directory = directory.map_err(|error| Error::Tmux {
+            message: format!("cannot create private terminal directory: {error}"),
+        })?;
         let metadata =
             std::fs::symlink_metadata(directory.path()).map_err(|error| Error::Tmux {
                 message: format!("cannot inspect private terminal directory: {error}"),

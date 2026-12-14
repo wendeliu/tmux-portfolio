@@ -44,11 +44,18 @@ pub fn run() -> Result<()> {
         options,
         Box::new(move |cc| {
             let mut fonts = egui::FontDefinitions::default();
-            for path in [
+            #[cfg(target_os = "linux")]
+            let font_paths = [
                 "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                 "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
                 "/usr/share/fonts/truetype/arphic/uming.ttc",
-            ] {
+            ];
+            #[cfg(target_os = "macos")]
+            let font_paths = [
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                "/System/Library/Fonts/STHeiti Medium.ttc",
+            ];
+            for path in font_paths {
                 if let Ok(bytes) = std::fs::read(path) {
                     let mut data = egui::FontData::from_owned(bytes);
                     if path.contains("Noto") {
@@ -107,15 +114,29 @@ fn open(tx: mpsc::Sender<String>, id: String, readonly: bool, lang: Language) {
     });
 }
 fn pick_directory(title: &str, lang: Language) -> Result<Option<String>> {
+    #[cfg(target_os = "linux")]
     let output = Command::new("/usr/bin/zenity")
         .args(["--file-selection", "--directory", "--title", title])
-        .output()
-        .map_err(|_| {
-            anyhow::anyhow!(lang.pick(
-                "无法启动 zenity，请直接输入目录路径",
-                "Could not start Zenity. Enter the directory path manually."
-            ))
-        })?;
+        .output();
+    #[cfg(target_os = "macos")]
+    let output = Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            r#"
+on run argv
+    return POSIX path of (choose folder with prompt (item 1 of argv))
+end run
+"#,
+            "--",
+            title,
+        ])
+        .output();
+    let output = output.map_err(|_| {
+        anyhow::anyhow!(lang.pick(
+            "无法打开目录选择器，请直接输入目录路径",
+            "Could not open the directory picker. Enter the directory path manually."
+        ))
+    })?;
     if !output.status.success() {
         return Ok(None);
     }

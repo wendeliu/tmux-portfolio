@@ -77,7 +77,6 @@ fn main() -> Result<()> {
         "GUIDE.en.md",
         "LICENSE",
         "MCP.md",
-        "plan.md",
         "skills/tmux-profolio/SKILL.md",
         "vendor/tmux-mcp/README.md",
         "vendor/tmux-mcp/LICENSE",

@@ -3192,6 +3192,7 @@ dependencies = [
  "clap",
  "eframe",
  "httparse",
+ "libc",
  "regex",
  "rmcp",
  "rusqlite",

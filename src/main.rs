@@ -26,6 +26,7 @@ use std::{
     time::Duration,
 };
 use tmux_mcp_rs::managed_terminals::ManagedTerminalInfo;
+use tmux_mcp_rs::tmux::managed_tmux_program;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -129,7 +130,7 @@ enum Action {
         #[arg(long)]
         alias: Option<String>,
     },
-    /// Attach to an existing terminal in this TTY or GNOME Terminal
+    /// Attach to an existing terminal in this TTY or a system terminal window
     Connect {
         id: String,
         #[arg(long)]
@@ -173,6 +174,52 @@ fn confirm(message: &str) -> Result<bool> {
         _ => bail!("cancelled"),
     }
 }
+fn terminal_window(
+    title: &str,
+    args: &[&str],
+) -> Result<(Command, Option<tempfile::NamedTempFile>)> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = Command::new("/usr/bin/gnome-terminal");
+        cmd.arg("--window")
+            .arg(format!("--title={title}"))
+            .arg("--")
+            .arg(managed_tmux_program())
+            .args(args);
+        Ok((cmd, None))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        use tmux_mcp_rs::tmux::shell_single_quote;
+
+        let mut script = tempfile::Builder::new()
+            .prefix("tmux-profolio-")
+            .suffix(".command")
+            .tempfile()?;
+        writeln!(script, "#!/bin/sh")?;
+        writeln!(
+            script,
+            "printf '\\033]0;%s\\007' {}",
+            shell_single_quote(title)
+        )?;
+        write!(script, "exec /usr/bin/env -u TMUX -u TMUX_PANE")?;
+        let tmux = managed_tmux_program()
+            .to_str()
+            .context("invalid tmux path")?;
+        for arg in std::iter::once(tmux).chain(args.iter().copied()) {
+            write!(script, " {}", shell_single_quote(arg))?;
+        }
+        writeln!(script)?;
+        script
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        let mut cmd = Command::new("/usr/bin/open");
+        cmd.args(["-a", "/System/Applications/Utilities/Terminal.app"])
+            .arg(script.path());
+        Ok((cmd, Some(script)))
+    }
+}
 fn connect(id: &str, window: bool, readonly: bool) -> Result<()> {
     ensure!(
         window || (io::stdin().is_terminal() && io::stdout().is_terminal()),
@@ -192,30 +239,26 @@ fn connect(id: &str, window: bool, readonly: bool) -> Result<()> {
                 .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())),
         "invalid attach descriptor"
     );
-    // Adapted from tmux-mcp terminal_cli::attach_command and managed_terminals::viewer_arguments.
-    let mut cmd = if window {
-        let mut c = Command::new("/usr/bin/gnome-terminal");
-        c.arg("--window")
-            .arg(format!("--title={}", info.title))
-            .args(["--", "/usr/bin/tmux"]);
-        c
-    } else {
-        Command::new("/usr/bin/tmux")
-    };
-    cmd.args([
+    let mut args = vec![
         "-N",
         "-S",
         &info.socket,
         "-f",
         "/dev/null",
         "attach-session",
-    ])
-    .env_remove("TMUX")
-    .env_remove("TMUX_PANE");
+    ];
     if readonly {
-        cmd.arg("-r");
+        args.push("-r");
     }
-    cmd.args(["-t", &info.session_id]);
+    args.extend(["-t", &info.session_id]);
+    let (mut cmd, _launcher_script) = if window {
+        terminal_window(&info.title, &args)?
+    } else {
+        let mut cmd = Command::new(managed_tmux_program());
+        cmd.args(args);
+        (cmd, None)
+    };
+    cmd.env_remove("TMUX").env_remove("TMUX_PANE");
     if !window {
         ensure!(cmd.status()?.success(), "attach failed");
         return Ok(());
@@ -254,6 +297,7 @@ fn connect(id: &str, window: bool, readonly: bool) -> Result<()> {
     bail!("attach timed out. {fallback}")
 }
 fn desktop() -> Result<()> {
+    #[cfg(target_os = "linux")]
     ensure!(
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some(),
         "no desktop session, run tmux-profolio serve"

@@ -10,7 +10,10 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
-use tmux_mcp_rs::{managed_terminals::ManagedTerminalInfo, tmux::execute_managed_tmux_with_socket};
+use tmux_mcp_rs::{
+    managed_terminals::ManagedTerminalInfo,
+    tmux::{execute_managed_tmux_with_socket, managed_tmux_program},
+};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -243,7 +246,7 @@ impl Stream {
     pub async fn start(r: &Record) -> Result<Self> {
         r.verify().await?;
         let i = &r.info;
-        let mut child = Command::new("/usr/bin/tmux")
+        let mut child = Command::new(managed_tmux_program())
             .args([
                 "-N",
                 "-S",

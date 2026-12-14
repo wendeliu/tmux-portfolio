@@ -1,5 +1,5 @@
 // Real Streamable HTTP, admin IPC, and separate private tmux servers.
-// Run with cargo test --test service -- --ignored on Linux with tmux 3.4.
+// Run with cargo test --test service -- --ignored on Linux or macOS with tmux.
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -10,6 +10,7 @@ use std::{
     thread::sleep,
     time::Duration,
 };
+use tmux_mcp_rs::tmux::managed_tmux_program;
 const BIN: &str = env!("CARGO_BIN_EXE_tmux-profolio");
 struct Server {
     dir: tempfile::TempDir,
@@ -46,7 +47,10 @@ fn start(dir: &tempfile::TempDir) -> (Child, String) {
 }
 impl Server {
     fn new() -> Self {
+        #[cfg(target_os = "linux")]
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "macos")]
+        let dir = tempfile::tempdir_in("/private/tmp").unwrap();
         let (child, addr) = start(&dir);
         let mut s = Self {
             child,
@@ -93,7 +97,7 @@ impl Drop for Server {
         let _ = self.child.wait();
         for socket in &self.sockets {
             if std::path::Path::new(socket).exists() {
-                let _ = Command::new("/usr/bin/tmux")
+                let _ = Command::new(managed_tmux_program())
                     .args(["-N", "-S", socket, "kill-server"])
                     .status();
             }
@@ -105,7 +109,7 @@ impl Drop for Server {
                 for row in records.flatten() {
                     if let Ok(r) = serde_json::from_str::<Value>(&row) {
                         if let Some(socket) = r["info"]["socket"].as_str() {
-                            let _ = Command::new("/usr/bin/tmux")
+                            let _ = Command::new(managed_tmux_program())
                                 .args(["-N", "-S", socket, "kill-server"])
                                 .output();
                         }
@@ -315,21 +319,30 @@ impl Viewer {
         let id = id.as_str().unwrap();
         assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
         let mut c = Command::new("/usr/bin/script");
-        let arg = if readonly { "--readonly" } else { "" };
         c.env_clear()
             .env("TERM", "xterm-256color")
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", s.dir.path())
             .env("XDG_RUNTIME_DIR", s.dir.path())
             .env("XDG_DATA_HOME", s.dir.path())
-            .env("BIN", BIN)
-            .args([
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null());
+        #[cfg(target_os = "linux")]
+        {
+            let arg = if readonly { "--readonly" } else { "" };
+            c.env("BIN", BIN).args([
                 "-qec",
                 &format!("exec \"$BIN\" connect {id} {arg}"),
                 "/dev/null",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null());
+            ]);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            c.args(["-q", "/dev/null", BIN, "connect", id]);
+            if readonly {
+                c.arg("--readonly");
+            }
+        }
         Self(c.spawn().unwrap())
     }
 }
@@ -350,7 +363,7 @@ impl Drop for Viewer {
     }
 }
 fn clients(s: &mut Server, readers: u64, writers: u64) {
-    for _ in 0..70 {
+    for _ in 0..150 {
         let state = s.status();
         let v = &state["sessions"][0];
         if v["readers"] == readers && v["writers"] == writers {
@@ -462,7 +475,7 @@ fn personal_session_cannot_be_claimed_and_natural_exit_is_reaped() {
     );
     assert!(s.decide(&r["requestId"], true)["error"].is_string());
     assert!(a.call("shell.capture", json!({"sessionId":id}))["error"].is_string());
-    let status = Command::new("/usr/bin/tmux")
+    let status = Command::new(managed_tmux_program())
         .args(["-N", "-S", sock, "send-keys", "-t", "%0", "exit", "Enter"])
         .status()
         .unwrap();
@@ -770,13 +783,20 @@ fn queue_and_takeover() {
         sleep(Duration::from_millis(80))
     }
     assert_eq!(a.status(&q)["status"], "completed");
-    start(&mut s, "sleep 3");
+    let running = start(&mut s, "while [ ! -f finish ]; do sleep 0.1; done");
     let q = start(&mut s, "touch unexpected");
     assert_eq!(a.status(&q)["status"], "queued");
     let _writer = Viewer::new(&s, id, false);
     clients(&mut s, 0, 1);
     assert_eq!(a.status(&q)["status"], "taken_over");
-    sleep(Duration::from_secs(4));
+    fs::write(s.dir.path().join("finish"), b"").unwrap();
+    for _ in 0..70 {
+        if a.status(&running)["status"] == "completed" {
+            break;
+        }
+        sleep(Duration::from_millis(80));
+    }
+    assert_eq!(a.status(&running)["exitCode"], 0);
     assert!(!s.dir.path().join("unexpected").exists());
 }
 
