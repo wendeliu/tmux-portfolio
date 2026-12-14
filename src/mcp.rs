@@ -1,0 +1,233 @@
+mod help;
+use crate::core::{uid, Shared};
+use crate::diagnostics::{failure, lookup};
+use axum::Router;
+use rmcp::{
+    model::*,
+    service::RequestContext,
+    transport::streamable_http_server::{
+        session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+    },
+    ErrorData, RoleServer, ServerHandler,
+};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+// rmcp creates one handler per logical MCP session, independent of TCP connections.
+struct Handler {
+    core: Shared,
+    id: String,
+    life: Arc<()>,
+}
+
+pub fn router(core: Shared, port: u16) -> Router {
+    let config = StreamableHttpServerConfig::default()
+        .with_stateful_mode(true)
+        .with_allowed_hosts([format!("127.0.0.1:{port}"), format!("localhost:{port}")])
+        .with_allowed_origins([
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+        ]);
+    let service: StreamableHttpService<Handler, LocalSessionManager> = StreamableHttpService::new(
+        move || {
+            Ok(Handler {
+                core: core.clone(),
+                id: uid(),
+                life: Arc::new(()),
+            })
+        },
+        Default::default(),
+        config,
+    );
+    Router::new().nest_service("/api/mcp", service)
+}
+
+const TOOLS:&[(&str,&str,&str)]=&[
+    ("relay.help","Agent manual available before approval. Pass {} for quick start or set exactly one field: topic (approval, terminal, files, errors), tool (e.g. shell.exec), error (e.g. SESSION_BUSY).","topic? tool? error?"),
+    ("shell.open","Request a local Bash terminal. Human approval creates it. Poll relay.status. Absolute workspace or let the operator choose.","purpose workspace? target? alias? reuse? requestId? cols? rows? mode?"),
+    ("shell.attach","Reconnect an owned terminal by alias or sessionId. Set recover=true with sessionId and purpose to request manual reassignment.","sessionId? alias? recover? purpose?"),
+    ("shell.list_sessions","List owned terminals.",""),
+    ("shell.close","End an owned terminal and its tasks.","sessionId"),
+    ("shell.exec","Request a reviewed Bash script. Poll relay.status for exitCode and output. timeout in seconds.","sessionId command purpose timeout? requestId? waitMs?"),
+    ("shell.send","Request reviewed literal input. Include newline to submit a line.","sessionId data purpose requestId?"),
+    ("shell.raw","Request raw input mode with on=true and purpose, or leave with on=false.","sessionId on purpose?"),
+    ("shell.signal","Request SIGINT or EOF. SIGTERM and SIGHUP end the terminal.","sessionId signal purpose?"),
+    ("shell.recv","Consume complete lines from the control stream.","sessionId waitMs?"),
+    ("shell.capture","Read a snapshot of up to 100 lines without advancing recv.","sessionId lines?"),
+    ("relay.status","Query own requestId, cancel pending requests, or show admission status.","requestId? cancel?"),
+    ("relay.history","Review this connection's history for a terminal.","sessionId? limit?"),
+    ("relay.templates","List active approval exemptions.",""),
+    ("relay.targets","List approved workspaces.",""),
+    ("relay.redaction","List redaction labels.","target?"),
+    ("fs.list","List a workspace directory.","sessionId path offset?"),
+    ("fs.stat","Read metadata within a workspace.","sessionId path"),
+    ("fs.get","Request a redacted file, up to 8 MiB.","sessionId path purpose maxBytes?"),
+    ("fs.put","Request an atomic write up to 8 MiB. Overwrite requires explicit approval.","sessionId path purpose contentBase64 mode? overwrite?"),
+    ("fs.mkdir","Request a new directory.","sessionId path purpose"),
+    ("fs.rm","Request removal of a file or directory.","sessionId path purpose recursive?"),
+    ("fs.upload","Request a new binary file using begin (size, sha256, purpose, path). Then chunk, status or abort with taskId.","sessionId phase path? purpose? size? sha256? taskId? offset? contentBase64? streams? mode? overwrite?"),
+    ("fs.download","Request an unredacted file using begin (purpose, path). Then chunk, status or abort with taskId.","sessionId phase path? purpose? taskId? offset? streams?"),
+];
+fn tools() -> Vec<Tool> {
+    TOOLS.iter().map(|&(name,desc,fields)|{
+        let mut props=json!({});let mut required=vec![];
+        for field in fields.split_whitespace(){
+            let key=field.trim_end_matches('?');
+            if key==field{required.push(key)}
+            props[key]=match key{
+                "mode" if name.starts_with("fs.")=>json!({"type":"integer","minimum":0,"maximum":511}),
+                "reuse"|"recursive"|"overwrite"|"cancel"|"recover"|"on"=>json!({"type":"boolean"}),
+                "timeout"|"waitMs"|"limit"|"cols"|"rows"|"maxBytes"|"streams"|"lines"|"size"|"offset"=>json!({"type":"integer","minimum":0}),
+                _=>json!({"type":"string"}),
+            }
+        }
+        let schema=json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
+        Tool::new(name,desc,schema.as_object().unwrap().clone())
+    }).collect()
+}
+fn validate(tool: &str, v: &Value) -> Result<(), Value> {
+    let t = tools()
+        .into_iter()
+        .find(|t| t.name == tool)
+        .ok_or_else(|| lookup("UNKNOWN_TOOL").unwrap())?;
+    let schema = &t.input_schema;
+    let invalid = |field: &str, reason: String| {
+        let mut err = lookup("INVALID_ARGUMENTS").unwrap();
+        err["field"] = json!(field);
+        err["message"] = json!(reason);
+        err["help"] = json!({"name":"relay.help","arguments":{"tool":tool}});
+        err
+    };
+    if v.to_string().len() > 12 * 1024 * 1024 {
+        return Err(invalid(
+            "arguments",
+            "参数总量超过 12 MiB，文件请使用 fs.upload 分片传输".into(),
+        ));
+    }
+    for k in schema["required"].as_array().unwrap() {
+        let key = k.as_str().unwrap();
+        if v[key].is_null()
+            || v[key]
+                .as_str()
+                .is_some_and(|s| s.trim().is_empty() && !matches!(key, "data" | "contentBase64"))
+        {
+            return Err(invalid(key, format!("缺少必填参数 {key} 或值为空")));
+        }
+    }
+    for (k, value) in v.as_object().unwrap() {
+        let expected = schema["properties"][k]["type"].as_str();
+        let ty = match expected {
+            Some("boolean") if !value.is_boolean() => "布尔值 true 或 false",
+            Some("integer") if !value.is_u64() => "非负整数",
+            Some("string") if !value.is_string() => "字符串",
+            None => {
+                return Err(invalid(
+                    "arguments",
+                    "包含未定义的参数，请仅使用 inputSchema.properties 列出的字段".into(),
+                ))
+            }
+            _ => continue,
+        };
+        return Err(invalid(k, format!("参数 {k} 应为{ty}")));
+    }
+    let mut required = Vec::new();
+    match tool {
+        "shell.attach" if v["recover"] == true => required.extend(["sessionId", "purpose"]),
+        "shell.attach" if v["alias"].is_null() => required.push("sessionId"),
+        "relay.status" if v["cancel"] == true => required.push("requestId"),
+        "shell.raw" if v["on"] == true => required.push("purpose"),
+        "fs.upload" | "fs.download" => match v["phase"].as_str() {
+            Some("begin") => {
+                required.extend(["path", "purpose"]);
+                if tool == "fs.upload" {
+                    required.extend(["size", "sha256"])
+                }
+            }
+            Some("chunk") => {
+                required.extend(["taskId", "offset"]);
+                if tool == "fs.upload" {
+                    required.push("contentBase64")
+                }
+            }
+            Some("abort" | "status") => required.push("taskId"),
+            _ => return Err(lookup("INVALID_PHASE").unwrap()),
+        },
+        _ => {}
+    }
+    for key in required {
+        if v[key].is_null()
+            || v[key]
+                .as_str()
+                .is_some_and(|s| s.trim().is_empty() && key != "contentBase64")
+        {
+            return Err(invalid(key, format!("当前操作需要参数 {key}")));
+        }
+    }
+    Ok(())
+}
+impl ServerHandler for Handler {
+    fn get_info(&self) -> ServerInfo {
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).with_title(crate::NAME))
+            .with_instructions(r#"Call relay.help with {} anytime for the Agent manual, {"tool":"shell.exec"} for examples or {"error":"SESSION_BUSY"} for fixes. Local tmux. Every creation needs operator approval. Commands follow the configured policy. For pending results call relay.status with requestId on this same MCP session. Never resubmit to poll."#)
+    }
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(tools()))
+    }
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        if let Err(err) = validate(&request.name, &args) {
+            return Ok(CallToolResult::structured_error(err));
+        }
+        if request.name == "relay.help" {
+            return Ok(match help::query(&args) {
+                Ok(v) => CallToolResult::structured(v),
+                Err(e) => CallToolResult::structured_error(e),
+            });
+        }
+        let peer = context.peer.peer_info();
+        let name = peer
+            .as_ref()
+            .map(|p| p.client_info.name.as_str())
+            .unwrap_or("unknown");
+        let mut core = self.core.lock().await;
+        let wait = args["waitMs"].as_u64().unwrap_or(0).min(60000);
+        let mut result = match core.register(&self.id, name, Arc::downgrade(&self.life)) {
+            Ok(()) => core.call(&self.id, &request.name, args.clone()).await,
+            Err(e) => Err(e),
+        };
+        drop(core);
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(wait);
+        while std::time::Instant::now() < until {
+            let Ok(ref value) = result else { break };
+            let (tool, params) = match request.name.as_ref() {
+                "shell.exec"
+                    if matches!(
+                        value["status"].as_str(),
+                        Some("pending" | "queued" | "running")
+                    ) =>
+                {
+                    ("relay.status", json!({"requestId":value["requestId"]}))
+                }
+                "shell.recv" if value["output"] == "" && value["truncated"] != true => {
+                    ("shell.recv", args.clone())
+                }
+                _ => break,
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            result = self.core.lock().await.call(&self.id, tool, params).await;
+        }
+        Ok(match result {
+            Ok(v) => CallToolResult::structured(v),
+            Err(e) => CallToolResult::structured_error(failure(&e)),
+        })
+    }
+}

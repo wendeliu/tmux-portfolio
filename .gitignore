@@ -1,0 +1,30 @@
+# Cargo and locally built packages
+/target/
+/release/
+
+# Runtime preferences, databases and private exports
+tmux-profolio.json
+tmux-profolio.json.*
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.db
+*.sock
+*.log
+*.csv
+/policy.json
+/commands.json
+/output.json
+/timeline.json
+/audit.json
+
+# Local configuration and credentials
+.env
+.env.*
+*.pem
+*.key
+*.p12
+/.idea/
+/.vscode/
+/.codex/
+/.agents/

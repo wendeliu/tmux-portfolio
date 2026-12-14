@@ -1,0 +1,208 @@
+use crate::{
+    core::{Admin, Core, Shared},
+    mcp,
+};
+use anyhow::{ensure, Context, Result};
+use rustix::process::geteuid;
+use serde_json::{json, Value};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        net::UnixStream,
+    },
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, UnixListener},
+    sync::Mutex,
+};
+
+fn private(p: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(p)?;
+    let m = p.symlink_metadata()?;
+    ensure!(
+        m.is_dir() && m.uid() == geteuid().as_raw() && m.mode() & 0o077 == 0,
+        "expected a private directory (0700): {}",
+        p.display()
+    );
+    Ok(())
+}
+pub(crate) fn data() -> Result<PathBuf> {
+    let home = env::var_os("HOME").context("missing HOME")?;
+    let dir = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(home).join(".local/share"))
+        .join("tmuxserver");
+    ensure!(dir.is_absolute(), "invalid data directory");
+    private(&dir)?;
+    Ok(dir)
+}
+fn socket() -> Result<PathBuf> {
+    let dir = if let Some(run) = env::var_os("XDG_RUNTIME_DIR") {
+        PathBuf::from(run).join("tmuxserver")
+    } else {
+        data()?.join("run")
+    };
+    ensure!(dir.is_absolute(), "invalid runtime directory");
+    private(&dir)?;
+    Ok(dir.join("admin.sock"))
+}
+pub fn request(action: Admin) -> Result<Value> {
+    let mut stream =
+        UnixStream::connect(socket()?).context("cannot reach service, run tmux-profolio serve")?;
+    ensure!(
+        rustix::net::sockopt::socket_peercred(&stream)?.uid == geteuid(),
+        "invalid service uid"
+    );
+    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+    stream.write_all(&serde_json::to_vec(&action)?)?;
+    stream.shutdown(std::net::Shutdown::Write)?;
+    let mut buf = Vec::new();
+    stream.take(64 * 1024 * 1024).read_to_end(&mut buf)?;
+    let v: Value = serde_json::from_slice(&buf)?;
+    if let Some(e) = v["error"].as_str() {
+        if let (Some(msg), Some(solution)) = (v["message"].as_str(), v["solution"].as_str()) {
+            anyhow::bail!("{e} · {msg}。{solution}")
+        }
+        anyhow::bail!("{e}")
+    }
+    Ok(v["result"].clone())
+}
+
+async fn handle(mut stream: tokio::net::UnixStream, state: Shared) -> Result<()> {
+    ensure!(
+        stream.peer_cred()?.uid() == geteuid().as_raw(),
+        "invalid client uid"
+    );
+    let mut buf = Vec::new();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        (&mut stream).take(2097153).read_to_end(&mut buf),
+    )
+    .await??;
+    let action = if buf.len() > 2097152 {
+        None
+    } else {
+        serde_json::from_slice(&buf).ok()
+    };
+    let Some(action) = action else {
+        let mut detail = crate::diagnostics::lookup("INVALID_ARGUMENTS").unwrap();
+        if buf.len() > 2097152 {
+            detail["message"] = json!("管理请求超过 2 MiB");
+            detail["solution"] = json!("缩小配置或分批提交");
+        } else {
+            detail["message"] = json!("管理请求字段缺失、类型不正确或操作名无效");
+            detail["solution"] = json!("检查参数和客户端版本，使用 tmux-profolio --help 查阅命令");
+        }
+        stream.write_all(&serde_json::to_vec(&detail)?).await?;
+        return Ok(());
+    };
+    let reply = match state.lock().await.manage(action).await {
+        Ok(v) => json!({"result":v}),
+        Err(e) => {
+            let mut detail = crate::diagnostics::failure(&e);
+            detail["error"] = json!(format!("{e:#}"));
+            detail
+        }
+    };
+    stream.write_all(&serde_json::to_vec(&reply)?).await?;
+    Ok(())
+}
+pub fn start(port: Option<u16>, background: bool) -> Result<()> {
+    if background {
+        rustix::process::setsid()?;
+    }
+    rustix::process::umask(rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO);
+    // Before creating any threads. Never pass caller secrets or tmux routing into Bash.
+    for (key, _) in env::vars_os() {
+        if !matches!(
+            key.to_str(),
+            Some(
+                "HOME"
+                    | "USER"
+                    | "LOGNAME"
+                    | "LANG"
+                    | "LC_ALL"
+                    | "XDG_RUNTIME_DIR"
+                    | "XDG_DATA_HOME"
+            )
+        ) {
+            env::remove_var(key);
+        }
+    }
+    env::set_var("PATH", "/usr/bin:/bin");
+    env::set_var("SHELL", "/bin/bash");
+    env::set_var("TERM", "xterm-256color");
+    ensure!(
+        Path::new("/usr/bin/tmux").is_file() && Path::new("/bin/bash").is_file(),
+        "install tmux and Bash first"
+    );
+    tokio::runtime::Runtime::new()?.block_on(serve(port))
+}
+async fn serve(port: Option<u16>) -> Result<()> {
+    let dir = data()?;
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("service.lock"))?;
+    lock.try_lock().context("service already running")?;
+    let path = socket()?;
+    let db = crate::storage::Store::open(&dir.join("state.sqlite3"))?;
+    let (mut settings, policy) =
+        crate::settings::Settings::open(crate::settings::location(&dir)?, &dir, &db)?;
+    let port = port.unwrap_or(settings.port);
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .context("MCP port unavailable")?;
+    settings.save_port(&policy.config, port)?;
+    let port = listener.local_addr()?.port();
+    let url = format!("http://127.0.0.1:{port}/api/mcp");
+    let state = Arc::new(Mutex::new(
+        Core::new(db, settings, policy, url.clone()).await?,
+    ));
+    if path.try_exists()? {
+        ensure!(
+            UnixStream::connect(&path).is_err(),
+            "another service owns admin socket"
+        );
+        fs::remove_file(&path)?;
+    }
+    let admin = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let router = mcp::router(state.clone(), port);
+    let mut http = tokio::spawn(async move { axum::serve(listener, router).await });
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut tick = tokio::time::interval(Duration::from_millis(350));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    println!("{url}");
+    loop {
+        tokio::select! {
+            _=term.recv()=>break,
+            _=tokio::signal::ctrl_c()=>break,
+            result=&mut http=>{result??;break},
+            result=admin.accept()=>{
+                let (stream,_)=result?;
+                let core=state.clone();
+                tokio::spawn(async move{if let Err(e)=handle(stream,core).await{eprintln!("admin: {e}");}});
+            }
+            _=tick.tick()=>{
+                let mut core=state.lock().await;
+                if core.stopping{break}
+                if let Err(e)=core.tick().await{eprintln!("maintenance: {e:#}")}
+            }
+        }
+    }
+    state.lock().await.stopping = true;
+    http.abort();
+    fs::remove_file(path)?;
+    Ok(())
+}

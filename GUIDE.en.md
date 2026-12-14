@@ -1,0 +1,295 @@
+# tmux profolio illustrated user guide
+
+**[简体中文](GUIDE.zh-CN.md)** · [Project overview](README.md) · [Bundled Skill](skills/tmux-profolio/SKILL.md)
+
+Start a personal terminal, let an agent request its own `build` session, approve one `pwd` command and check the result in the audit history. The screenshots show the English interface in the Light theme with fictional paths, clients, IDs and records. Substitute your own directory and the IDs returned by your service.
+
+[Installation](#installation) · [First terminal](#first-terminal) · [Settings](#settings) · [Connect an agent](#connect-an-agent) · [First approval](#walkthrough) · [MCP tools](#mcp-tools) · [File transfers](#file-transfers) · [Redaction](#redaction) · [Policies](#policies) · [Local AI review](#local-ai-review) · [History](#history) · [Troubleshooting](#troubleshooting)
+
+## Installation
+
+tmux profolio runs on Linux under one local account. The desktop uses X11 or Wayland and OpenGL. The examples use Ubuntu 24.04, Bash and tmux 3.4. The packaged x86-64 binaries require glibc 2.39 or newer.
+
+| Starting point | How to launch |
+| --- | --- |
+| A Debian package | Run `sudo apt install ./tmux-profolio_0.3.0_amd64.deb` in its directory. Open **tmux profolio** from the applications menu. |
+| A portable archive | Extract `tmux-profolio-0.3.0-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-profolio` from that directory. |
+| Source code | Install stable Rust and Cargo, then run the commands below. |
+
+```bash
+sudo apt install build-essential git tmux gnome-terminal zenity fonts-noto-cjk
+git clone https://github.com/wendeliu/tmux-profolio.git
+cd tmux-profolio
+cargo build --locked --release
+./target/release/tmux-profolio
+```
+
+The window starts the background service. The footer shows the connection status, MCP URL and review mode. On first launch, click the gear **设置** in the lower left and select **English** next to **语言 / Language**. The sidebar collapses to icons in narrow windows.
+
+CLI examples assume `tmux-profolio` is on your PATH. After building from source, run `export PATH="$PWD/target/release:$PATH"` from the project root in the shell you will use for those examples.
+
+## First terminal
+
+1. Create a practice directory with `mkdir -p "$HOME/profolio-demo"`. Open **Terminals → Browse** and select it. The screenshots use `/work/demo` as an example.
+2. Click **New & connect**. A system terminal opens. Run `pwd` to check the working directory and then `export DEMO=ready`.
+3. Press `Ctrl+b`, release both keys and press `d` to detach. On the same terminal card, click **Connect**. Run `echo "$DEMO"`. If it prints `ready`, you have rejoined the same Bash session.
+4. Detach to leave jobs running. Running `exit` or confirming **End session** ends that session and its jobs.
+
+![The personal dev-server session and the agent-owned build session have different controls](preview/light.png)
+
+The first card belongs to you. The second belongs to an agent and has a **Revoke** button. Each card shows the workspace and how many writers and viewers are attached. Click the terminal ID to copy it. The service uses private tmux instances. Use the GUI or `tmux-profolio connect` to reach them.
+
+### Headless operation
+
+On a machine without a desktop, start `tmux-profolio serve` in one terminal. In a second terminal, run `tmux-profolio status` and `tmux-profolio create . --alias local`. Copy the returned `sessionId`. In these examples, replace angle-bracket placeholders before running each command.
+
+| Task | Command |
+| --- | --- |
+| Attach in the current terminal | `tmux-profolio connect <sessionId>` |
+| Watch without taking over | `tmux-profolio connect <sessionId> --readonly` |
+| Open GNOME Terminal on a desktop | `tmux-profolio connect <sessionId> --window` |
+| Review a request | `tmux-profolio review <requestId> --workspace /absolute/project` |
+| Revoke one session or disconnect one client | `tmux-profolio revoke <sessionId>` or `tmux-profolio disconnect <agentId>` |
+| End one session | `tmux-profolio close <sessionId>` |
+| Stop the background service | `tmux-profolio stop` |
+
+Review, close and stop require an interactive terminal. Read the prompt and enter `yes` or `no`. If the request and the review command both omit the workspace, check the current directory shown in the prompt. Closing the GUI leaves the service running. Stopping the service invalidates grants while managed tmux processes continue to run.
+
+## Settings
+
+![Settings shows the MCP endpoint, install and copy controls, language, themes, review API and active settings path](preview/settings-en.png)
+
+- **Agent connection** contains **Install Skill**, **Copy prompt** and **Copy MCP URL**. The copied prompt uses the current language and endpoint. Copy it again after changing the port.
+- **Appearance** offers [Dark](preview/dark.png), [Light](preview/light.png), [Retro XP](preview/xp.png) and [macOS](preview/mac.png). The language and theme change immediately. Terminal colors, command text, file paths and saved rule values stay as they are.
+- **AI review API** configures an optional local model. Start with the default manual review mode.
+- **Settings file** shows the actual file used by the running service. The CLI reports the same path in `status` under `configPath`.
+
+### Configuration and upgrades
+
+The service writes `tmux-profolio.json` beside its executable. A different shell working directory does not change this location.
+
+| Launch method | Default location |
+| --- | --- |
+| `cargo run --locked` | `target/debug/tmux-profolio.json` |
+| Local release build | `target/release/tmux-profolio.json` |
+| Portable archive | `bin/tmux-profolio.json` inside the extracted directory |
+| Read-only installation directory, such as a Debian install | `$XDG_DATA_HOME/tmuxserver/tmux-profolio.json` or `~/.local/share/tmuxserver/tmux-profolio.json` |
+
+The `appearance` object holds `language` (`zh` or `en`) and `theme` (`dark`, `light`, `xp` or `macos`). The `policy` object holds workspace policies, review modes, risk scoring, templates, redaction and AI settings. The default `port` is 17300. A successful `tmux-profolio serve --port 17301` remembers that port. Use `--port 0` for a temporary free port.
+
+When upgrading from tmuxserver, run the original `tmuxserver stop` command first. On first creation, the service imports the previous SQLite policy and the old `language` and `theme` files. Existing JSON takes precedence. Install the renamed `tmux-profolio` Skill for your agent.
+
+Stop the service before editing the JSON, then restart it. An invalid file stops startup and remains intact. Run `tmux-profolio serve` in a terminal to locate the error. The file is private to the owner (mode `0600`) and contains literal redaction keywords. Keep it out of version control. Copy it with the executable if you move a portable installation.
+
+## Connect an agent
+
+### Install the Skill
+
+Open **Settings → Install Skill**. Select a target. The installer creates the subdirectory, skips identical content and asks before overwriting a different file. It writes the current local URL into the bundled instructions.
+
+![Install Skill lets you select Claude, Codex, the alternate Codex location or a custom directory](preview/install-en.png)
+
+| Target | Default destination |
+| --- | --- |
+| Claude Code | `~/.claude/skills/tmux-profolio/SKILL.md` |
+| Codex | `~/.agents/skills/tmux-profolio/SKILL.md` |
+| Alternate Codex directory | Check the alternate option for `~/.codex/skills/tmux-profolio/SKILL.md` |
+| Custom directory | Choose a parent like `~/projects/demo/.claude/skills`. The installer appends `tmux-profolio/SKILL.md`. |
+
+Absolute `CLAUDE_CONFIG_DIR` and `CODEX_HOME` values override the Claude and alternate Codex roots respectively. You can type the directory if Zenity is unavailable.
+
+### Register the local MCP endpoint
+
+1. Click **Copy MCP URL**. In the client's MCP settings, add a server named `tmux-profolio`. Choose stateful Streamable HTTP and paste the full URL. The default is `http://127.0.0.1:17300/api/mcp`. Access uses local approval without a login or key.
+2. Reload the client or start a session that has loaded the Skill. Ask it to call `relay.help` with `{}`. The tool list confirms that the connection works. Installing the Skill alone does not register a server or grant terminal access.
+3. Use **Copy prompt** to request a dedicated terminal, or follow the named example below. Choose one method to avoid duplicate requests.
+
+## Walkthrough
+
+### Review creation
+
+Send this message to the agent.
+
+> Use the tmux-profolio Skill. Call shell.open once with {"alias":"build","purpose":"Run the demo tests","reuse":false}. I will choose the workspace. Keep the same logical MCP session and poll relay.status with the returned requestId. After approval, verify ownership with shell.list_sessions, report the ID, alias and workspace, and wait before running commands.
+
+![Approvals shows the purpose, selected workspace, creation parameters and time left](preview/open-en.png)
+
+Open **Approvals**. Check the tool, purpose, client, workspace and countdown. Client names are self-reported. If the request omitted the workspace, select your practice directory at the top. Otherwise check the path shown on the card. Reject an unexpected path and explain why.
+
+Click **Approve and create Bash** inside the request card. **New & connect** at the top creates a personal terminal. The `critical 100` rating on a creation request signals mandatory human approval. The default deadline is 120 seconds. Check the new agent card in **Terminals** against the agent's report.
+
+### Review one command
+
+> Run only pwd in the approved build session to check the working directory. Report the exit code and output.
+
+![The shell.exec request shows the exact command, purpose and destination session](preview/exec-en.png)
+
+In the default manual mode, check `sessionId`, `purpose` and the full `command`. If it contains just `pwd`, click **Approve once**. Expect exit code 0 and the absolute path of your practice directory. If the proposed command differs, enter a reason and click **Reject**. The agent should stop there.
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant S as tmux profolio
+    participant U as Local operator
+    A->>S: shell.open
+    S-->>A: pending + requestId
+    U->>S: Choose workspace and approve creation
+    A->>S: relay.status for the creation request
+    S-->>A: approved + sessionId
+    A->>S: shell.exec pwd in that session
+    U->>S: Review and approve the command
+    A->>S: relay.status for the command request
+    S-->>A: completed + exitCode + output
+```
+
+### Take over or revoke access
+
+| Goal | Control | What happens |
+| --- | --- | --- |
+| Follow progress | **Watch** | The agent keeps control. |
+| Answer an interactive prompt | **Connect** | Agent writes pause and old pending or queued actions are cancelled. Input resumes after the last writer detaches. A command already sent to Bash can continue. |
+| Revoke one grant | **Revoke** on that terminal | Jobs survive. Reassignment needs approval. |
+| Revoke every grant for a connection | **Agents → Disconnect** | That connection loses access to all its sessions. Jobs survive. |
+| Stop the job and end the terminal | **End session**, then confirm | The terminal and its jobs end. |
+
+![Agents lists each client and its connection ID next to the Disconnect button](preview/agents-en.png)
+
+## MCP tools
+
+The client initializes the connection and sends `notifications/initialized`. Keep the assigned `Mcp-Session-Id` private and use a new JSON-RPC ID per call. Each agent needs its own logical connection. A temporary TCP disconnect can leave that logical session intact.
+
+The following table covers the 24 tools. For live schemas and examples call `relay.help` with `{"tool":"shell.exec"}`. The server also accepts `{"topic":"approval"}`, `{"topic":"terminal"}`, `{"topic":"files"}`, `{"topic":"errors"}` or `{"error":"SESSION_EXCLUSIVE"}`. Pass one selector at a time. The built-in guide and some diagnostic text are in Chinese.
+
+| Tools | Use |
+| --- | --- |
+| `relay.help`, `relay.status`, `relay.history` | Read instructions, inspect admission or a request, and retrieve this connection's history. |
+| `relay.targets`, `relay.templates`, `relay.redaction` | Discover approved workspaces, active exemptions and available redaction labels. |
+| `shell.open`, `shell.list_sessions`, `shell.attach`, `shell.close` | Request a terminal, verify ownership, reconnect or end an owned session. |
+| `shell.exec`, `shell.send`, `shell.raw`, `shell.signal` | Run a tracked command, send input, switch raw mode or request a signal. |
+| `shell.capture`, `shell.recv` | Read a snapshot of up to 100 lines without moving the cursor, or consume complete lines. |
+| `fs.list`, `fs.stat`, `fs.get`, `fs.put`, `fs.mkdir`, `fs.rm` | Inspect and modify workspace files. |
+| `fs.upload`, `fs.download` | Transfer binary data in chunks after explicit approval. |
+
+### Follow a request
+
+Use the values from the server. The example IDs below are placeholders.
+
+| Tool | Arguments | Expected next step |
+| --- | --- | --- |
+| `shell.open` | `{"alias":"build","purpose":"Run the demo tests","reuse":false}` | Record the creation request ID. |
+| `relay.status` | `{"requestId":"R-OPEN"}` | Wait for `approved`, then record the `sessionId`. |
+| `shell.exec` | `{"sessionId":"S-BUILD","purpose":"Check the working directory","command":"pwd","waitMs":3000}` | Check the immediate result or record the command request ID. |
+| `relay.status` | `{"requestId":"R-EXEC"}` | Inspect `status`, `exitCode`, `output` and `truncated`. |
+
+- `pending` awaits review, `queued` awaits its turn and `running` indicates execution. Poll the same request every second or two. Use `cancel:true` with its ID to cancel a pending or queued request. Reuse the original client-supplied ID for an idempotent retry of the same submission.
+- A terminal tracks one `exec` at a time. Its Bash working directory and variables can persist. `timeout` accepts 1–600 seconds and defaults to 60. `waitMs` waits up to 60,000 milliseconds for a result. If `stillRunning` is true, keep checking the original request. A timeout can leave the command running.
+- At `completed`, check the exit code. For a denial, expiry, revocation, cancellation, takeover, policy change or failure, stop and check what happened before proposing another action.
+- To resume an owned session, pass the ID or alias to `shell.attach`. After loss of the logical connection, revocation or service restart, request reassignment with `{"sessionId":"S-BUILD","recover":true,"purpose":"Continue the tests"}`. The operator must approve it. Personal sessions stay personal.
+- Normal `shell.send` buffers input until a newline. Raw mode uses `shell.raw` with `on:true` and a purpose. Use `on:false` to leave it. Raw input can interact with a program whose command boundaries are unclear. `SIGINT` interrupts, `EOF` ends input, and `SIGTERM` or `SIGHUP` end the session.
+
+## File transfers
+
+Use paths relative to the approved workspace. File tools reject traversal, symlinks and crossings between mounts. Inspect the target with `fs.list` and `fs.stat`. Small reads and writes use `fs.get` and `fs.put` with standard Base64 and a limit of 8 MiB. Reads can redact text. Overwrite and recursive deletion require explicit approval. Recursive deletion can leave partial changes if files change during the operation.
+
+For a byte-exact download, first confirm that the recipient may see the **unredacted file**. Use `fs.download` for all phases.
+
+1. Submit `{"phase":"begin","sessionId":"S-BUILD","path":"build/out","purpose":"Collect the build artifact","streams":2}`. Poll `relay.status` with the request ID. Approval returns a `taskId`.
+2. Request `{"phase":"chunk","sessionId":"S-BUILD","taskId":"T","offset":0}`. Use raw byte offsets. Chunks are at most 128 KiB. Use 1–8 streams. Identical retries are allowed within the window.
+3. Query `{"phase":"status","sessionId":"S-BUILD","taskId":"T"}`. Resume from the contiguous `offset` and check received `ranges`. Verify SHA-256 at completion. Use `phase:"abort"` to cancel.
+
+For uploads use `fs.upload` throughout. Include `size` and the original file's hexadecimal `sha256` at the start, then `contentBase64` for each chunk. The server verifies the upload before committing it. After five idle minutes, revocation, a policy change or service restart, the task can no longer be resumed.
+
+## Redaction
+
+1. Go to **Policies → Redaction → Add item**. Enter `db.demo.invalid` as the keyword, `DB_HOST` as the label, select **Literal** and leave the rule enabled. A blank rule workspace makes the rule global.
+2. Paste `host=db.demo.invalid backup=db.demo.invalid` into the preview field and click **Preview redaction**. A blank preview workspace uses the workspace at the top.
+3. Check for two replacements and the output `host=«DB_HOST» backup=«DB_HOST»`. For zero matches check the scope, case sensitivity, whole-word setting and enabled state.
+4. Click **Clear preview**. Check for active requests and transfers before choosing **Validate and save policy** and confirming. **Saving policy cancels pending requests, queued jobs and transfers.**
+
+![The local preview replaces both occurrences of the sample hostname with the DB_HOST label](preview/redaction-en.png)
+
+Preview runs enabled draft rules in the window without executing a command, contacting a model or saving the sample. The GUI displays keywords in plain text. Agents can discover labels and refer to a literal value using `«DB_HOST»`. A regular expression can match many originals, so use literal rules for reversible substitutions.
+
+## Policies
+
+![The Service tab shows saved-policy simulation, review settings, quotas and controls for saving drafts](preview/policy-en.png)
+
+Type `pwd` into **Simulate saved policy** and click **Evaluate only**. Inspect `decision`, `level` and `reasons`. The simulator checks the last saved policy. Redaction preview uses the draft.
+
+- **Service** starts in manual mode. Assisted mode (`semi`) allows eligible low-risk or allowlisted actions. Automatic mode (`auto`) permits eligible non-critical actions. Built-in hard blocks still apply. New sessions always need human approval.
+- **Scoring**, **Risk & lists** and **Templates** control thresholds, matching rules and reusable actions. Built-in risk rules are active by default. Import them to edit. The low-risk allowlist is a separate import. Match types include exact text, prefixes and Rust regular expressions.
+- **Workspace** can override review mode and set `deniedTools`. Defaults allow eight sessions, 120 seconds for a decision and no idle reaping. An enabled idle timeout applies to idle agent terminals without clients or active jobs. Output recording starts enabled.
+- `directSendMode` defaults to `require`. Only explicitly enabled direct-input templates can exempt matching raw input. Transfer review accepts `require` or `deny`. Optional reuse of recent approvals starts disabled. When enabled, its default window is five minutes for the same eligible command in the same session.
+
+Export a private copy of the policy before experimenting. `configure` imports only the policy object, while the full settings file also contains appearance and port.
+
+```bash
+tmux-profolio config --out policy.json
+tmux-profolio configure policy.json --check
+tmux-profolio configure policy.json
+tmux-profolio simulate 'pwd' --workspace .
+```
+
+## Local AI review
+
+![The expanded review form shows model URL, API format, test button, queue and status controls](preview/api-en.png)
+
+1. Open **Settings → AI review API → Configure API**. Enter the full local HTTP endpoint with `127.0.0.1` and an explicit port. Set the model and choose `openai-chat`, `anthropic-messages` or `custom-json` to match your service.
+2. Expect a JSON decision such as `{"decision":"reject","reason":"Purpose is unclear"}`. Expand the review instructions to adjust context, timeout and retries.
+3. Check active work before enabling and saving. Saving AI settings also invalidates pending requests, queued jobs and transfers. Click **Test saved API**, then **Refresh status** for the result.
+4. If failures pause the queue, correct the URL, model or response format, test again and choose **Resume queue**. CLI equivalents include `tmux-profolio ai status`, `tmux-profolio ai test` and `tmux-profolio ai reset`.
+
+The optional reviewer receives filtered command details, purpose, risk and selected history for eligible non-critical commands or ordinary input. Unresolved cases fall back to manual review. Session creation, reassignment and chunked transfers require a person.
+
+## History
+
+![Overview displays active sessions, decisions, risk distribution and recent commands](preview/overview-en.png)
+
+Use **Overview** to refresh metrics and verify a database backup. Open **History & export**, select **Command**, filter by terminal ID and `pwd`, then expand the matching entry. Enter an unused `.json` or `.csv` path to export matches. Enter a terminal ID to export its timeline.
+
+![Search and export controls above the demo command history](preview/history-en.png)
+
+```bash
+tmux-profolio stats
+tmux-profolio health
+tmux-profolio query commands --search pwd --out commands.csv
+tmux-profolio query audit --out audit.json
+tmux-profolio query sessions --status closed
+tmux-profolio query ai
+tmux-profolio backup
+```
+
+`tmux-profolio recording <sessionId> --out timeline.json` exports a timeline. `query frames --session-id <sessionId>` retrieves recorded lines. Exports require new paths. Inspect paths, command arguments, terminal echoes and raw output before sharing any file. Purging a closed session deletes its history.
+
+### Local data and permissions
+
+Bash runs with your operating system account's permissions. The workspace boundary applies to file tools. A shell command can read elsewhere or contact external services, so check the full script and its inputs before approving it. A process running as the same user can access the local management socket. Redaction rules can miss sensitive data.
+
+Session registration, policy snapshots and history live in `$XDG_DATA_HOME/tmuxserver/state.sqlite3`, normally under `~/.local/share`. The admin socket uses `$XDG_RUNTIME_DIR/tmuxserver/admin.sock` or the private data directory's `run` subdirectory. On restart the service checks registered tmux identities. Grants live only in memory. A reboot or a terminated tmux server ends its running processes.
+
+## Troubleshooting
+
+| Symptom | Next step |
+| --- | --- |
+| Window fails to start | Run `tmux-profolio serve` in a terminal for diagnostics. Check the display, tmux, port and JSON. Stop an older service before upgrading. |
+| Skill installed but tools missing | Check the client's full MCP URL and transport, reload it and try `relay.help`. For HTTP 403 check the local Host and Origin. |
+| Request expires or appears twice | Poll the original request ID on the same logical connection. Confirm the task is still needed before requesting it again. |
+| `SESSION_EXCLUSIVE` | Wait for the last writable client to detach. Use **Watch** for observation. |
+| `NOT_OWNED` or `REVOKED` | Check the session owner. Request recovery of an agent session with `shell.attach` and `recover:true`. |
+| `TIMEOUT` | Inspect `stillRunning`, the request status and recent output before repeating any work. |
+| `INVALID_PATH` | Use a relative path within the approved workspace and check permissions, symlinks and mounts. |
+| Missing Chinese glyphs or directory picker | Install `fonts-noto-cjk` or `zenity` and reopen the window. You can also enter an absolute path manually. |
+
+## Build and verify
+
+```bash
+cargo fmt --check
+cargo check --locked --all-targets
+cargo test --locked
+cargo test --locked --test service -- --ignored
+cargo test --locked --test desktop -- --ignored
+cargo run --locked --example package
+(cd release && sha256sum -c SHA256SUMS)
+```
+
+Integration tests use temporary directories, private tmux instances, local sockets and ephemeral ports. The TTY test uses `script` from util-linux. Desktop tests need Xvfb, xwininfo, dbus-run-session and GNOME Terminal. Packaging uses cached Rust dependencies, tar and dpkg-deb. The [tmux-mcp-rs source notes](vendor/tmux-mcp/README.md) and [MIT license](vendor/tmux-mcp/LICENSE) accompany both package formats.

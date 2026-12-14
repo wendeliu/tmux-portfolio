@@ -1,0 +1,33 @@
+[package]
+name = "tmux-profolio"
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "tmux profolio — Local tmux session manager and MCP server"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts","glow","x11","wayland"] }
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+chrono = "0.4"
+httparse = "1"
+rustix = { version = "1", features = ["process", "fs", "net"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = "0.10"
+base64 = "0.22"
+rmcp = { version = "=2.2.0", default-features = false, features = ["server", "transport-streamable-http-server", "macros", "base64"] }
+serde_json = "1"
+tmux-mcp-rs = { path = "vendor/tmux-mcp", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["io-util","process","macros","net","rt-multi-thread","time","signal","sync"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.dev]
+incremental = false
+debug = 0
+[profile.release]
+strip = true

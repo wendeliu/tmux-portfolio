@@ -1,0 +1,14 @@
+[
+{"name":"fs_etc_shadow","pattern":"^/etc/g?shadow$","level":"critical","weight":100,"reason":"读取或改写 /etc/shadow 口令文件","kind":"path_deny","matchType":"regex"},
+{"name":"fs_sudoers","pattern":"^/etc/sudoers(\\.d/.*)?$","level":"critical","weight":100,"reason":"改写 /etc/sudoers 提权配置","kind":"path_deny","matchType":"regex"},
+{"name":"fs_authorized_keys","pattern":"(^|/)\\.ssh/authorized_keys$","level":"critical","weight":100,"reason":"改写 authorized_keys 可达登录密钥","kind":"path_deny","matchType":"regex"},
+{"name":"fs_boot","pattern":"^/boot(/|$)","level":"critical","weight":60,"reason":"操作 /boot 启动目录","kind":"path","matchType":"regex"},
+{"name":"fs_dev","pattern":"^/dev(/|$)","level":"critical","weight":60,"reason":"操作 /dev 设备目录","kind":"path","matchType":"regex"},
+{"name":"fs_ssh_dir","pattern":"(^|/)\\.ssh(/|$)","level":"critical","weight":60,"reason":"操作 ~/.ssh 密钥目录","kind":"path","matchType":"regex"},
+{"name":"fs_etc","pattern":"^/etc(/|$)","level":"high","weight":45,"reason":"操作 /etc 系统配置","kind":"path","matchType":"regex"},
+{"name":"fs_root","pattern":"^/root(/|$)","level":"high","weight":45,"reason":"操作 /root 家目录","kind":"path","matchType":"regex"},
+{"name":"fs_bin","pattern":"^/(s?bin)(/|$)","level":"high","weight":45,"reason":"操作系统 bin 目录","kind":"path","matchType":"regex"},
+{"name":"fs_lib","pattern":"^/lib(64)?(/|$)","level":"high","weight":40,"reason":"操作系统库目录","kind":"path","matchType":"regex"},
+{"name":"fs_usr","pattern":"^/usr(/|$)","level":"high","weight":35,"reason":"操作 /usr 系统目录","kind":"path","matchType":"regex"},
+{"name":"fs_varlib","pattern":"^/var/lib(/|$)","level":"high","weight":35,"reason":"操作 /var/lib 状态数据","kind":"path","matchType":"regex"}
+]

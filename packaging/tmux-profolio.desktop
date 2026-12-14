@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=tmux profolio
+Comment=Manage local tmux sessions and approve Agent requests
+Comment[zh_CN]=管理本机 tmux 会话并审批 Agent 请求
+Exec=tmux-profolio desktop
+Icon=tmux-profolio
+Terminal=false
+Categories=Development;Utility;

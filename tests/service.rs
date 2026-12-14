@@ -1,0 +1,993 @@
+// Real Streamable HTTP, admin IPC, and separate private tmux servers.
+// Run with cargo test --test service -- --ignored on Linux with tmux 3.4.
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{Shutdown, TcpStream},
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    process::{Child, Command, Stdio},
+    thread::sleep,
+    time::Duration,
+};
+const BIN: &str = env!("CARGO_BIN_EXE_tmux-profolio");
+struct Server {
+    dir: tempfile::TempDir,
+    child: Child,
+    addr: String,
+    sockets: Vec<String>,
+}
+fn start(dir: &tempfile::TempDir) -> (Child, String) {
+    let bin = dir.path().join("tmux-profolio");
+    if !bin.exists() && fs::hard_link(BIN, &bin).is_err() {
+        assert!(Command::new("/usr/bin/cp")
+            .arg(BIN)
+            .arg(&bin)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let mut c = Command::new(bin)
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("XDG_DATA_HOME", dir.path())
+        .env("LANG", "C.UTF-8")
+        .args(["serve", "--port", "0"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(c.stdout.take().unwrap())
+        .read_line(&mut url)
+        .unwrap();
+    assert!(url.starts_with("http://127.0.0.1:"));
+    (c, url.split('/').nth(2).unwrap().into())
+}
+impl Server {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (child, addr) = start(&dir);
+        let mut s = Self {
+            child,
+            dir,
+            addr,
+            sockets: vec![],
+        };
+        assert_eq!(s.status()["sessions"], json!([]));
+        s
+    }
+    fn restart(&mut self) {
+        self.admin(json!({"action":"stop"}));
+        assert!(self.child.wait().unwrap().success());
+        (self.child, self.addr) = start(&self.dir);
+    }
+    fn admin(&mut self, body: Value) -> Value {
+        let p = self.dir.path().join("tmuxserver/admin.sock");
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let mut stream = UnixStream::connect(p).unwrap();
+        stream.write_all(body.to_string().as_bytes()).unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let v: Value = serde_json::from_reader(stream).unwrap();
+        if let Some(sock) = v["result"]["info"]["socket"].as_str() {
+            self.sockets.push(sock.into());
+        }
+        v
+    }
+    fn status(&mut self) -> Value {
+        self.admin(json!({"action":"status"}))["result"].clone()
+    }
+    fn decide(&mut self, id: &Value, yes: bool) -> Value {
+        self.admin(json!({"action":"decide","id":id,"approve":yes,"workspace":self.dir.path()}))
+    }
+    fn remember(&mut self, id: &Value) -> Value {
+        self.admin(json!({"action":"connect","id":id,"readonly":true}))["result"]["info"].clone()
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for socket in &self.sockets {
+            if std::path::Path::new(socket).exists() {
+                let _ = Command::new("/usr/bin/tmux")
+                    .args(["-N", "-S", socket, "kill-server"])
+                    .status();
+            }
+        }
+        if let Ok(db) = rusqlite::Connection::open(self.dir.path().join("tmuxserver/state.sqlite3"))
+        {
+            if let Ok(mut q) = db.prepare("SELECT record FROM terminals") {
+                let records = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+                for row in records.flatten() {
+                    if let Ok(r) = serde_json::from_str::<Value>(&row) {
+                        if let Some(socket) = r["info"]["socket"].as_str() {
+                            let _ = Command::new("/usr/bin/tmux")
+                                .args(["-N", "-S", socket, "kill-server"])
+                                .output();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+struct Agent {
+    addr: String,
+    key: String,
+}
+impl Agent {
+    fn new(s: &Server) -> Self {
+        let mut a = Agent {
+            addr: s.addr.clone(),
+            key: String::new(),
+        };
+        let (h,v)=a.http("POST",json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"same","version":"1"}}}),"");
+        assert!(v["result"]["capabilities"]["tools"].is_object(), "{h} {v}");
+        assert_eq!(v["result"]["serverInfo"]["name"], "tmux-profolio");
+        assert_eq!(v["result"]["serverInfo"]["title"], "tmux profolio");
+        a.key = h
+            .lines()
+            .find_map(|l| l.strip_prefix("mcp-session-id: "))
+            .unwrap()
+            .into();
+        a.http(
+            "POST",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            "",
+        );
+        a
+    }
+    fn http(&self, method: &str, payload: Value, extra: &str) -> (String, Value) {
+        let mut sock = TcpStream::connect(&self.addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        let body = if method == "DELETE" {
+            String::new()
+        } else {
+            payload.to_string()
+        };
+        let key = if self.key.is_empty() {
+            String::new()
+        } else {
+            format!("Mcp-Session-Id: {}\r\n", self.key)
+        };
+        write!(sock,"{method} /api/mcp HTTP/1.1\r\nHost: {}\r\n{extra}{key}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",self.addr,body.len()).unwrap();
+        let mut raw = String::new();
+        sock.read_to_string(&mut raw).unwrap();
+        let (h, body) = raw.split_once("\r\n\r\n").unwrap();
+        let value = body
+            .lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .find_map(|l| serde_json::from_str(l.trim()).ok())
+            .unwrap_or(Value::Null);
+        (h.to_string(), value)
+    }
+    fn call(&self, name: &str, args: Value) -> Value {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(10);
+        let rpc = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (h,v)=self.http("POST",json!({"jsonrpc":"2.0","id":rpc,"method":"tools/call","params":{"name":name,"arguments":args}}),"");
+        assert_eq!(v["id"], rpc);
+        assert!(
+            v["result"]["structuredContent"].is_object(),
+            "{name}: {h} {v}"
+        );
+        v["result"]["structuredContent"].clone()
+    }
+    fn status(&self, id: &Value) -> Value {
+        self.call("relay.status", json!({"requestId":id}))
+    }
+    fn approved(&self, s: &mut Server, name: &str, args: Value) -> Value {
+        let v = self.call(name, args);
+        assert_eq!(v["status"], "pending", "{v}");
+        let id = &v["requestId"];
+        let reply = s.decide(id, true);
+        assert!(reply["error"].is_null(), "{reply}");
+        for _ in 0..80 {
+            let result = self.status(id);
+            if result["status"] != "running" {
+                return result;
+            }
+            sleep(Duration::from_millis(75))
+        }
+        panic!("still running")
+    }
+}
+#[test]
+#[ignore]
+fn approval_ownership_lifecycle() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let b = Agent::new(&s);
+    let (_, tools) = a.http(
+        "POST",
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}),
+        "",
+    );
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 24);
+    assert!(a
+        .http("POST", json!({}), "Origin: https://untrusted.example\r\n")
+        .0
+        .contains("403"));
+    let args = json!({"purpose":"build project","alias":"build"});
+    assert!(a.call("relay.targets", json!({}))["error"].is_string());
+    assert!(a.call("shell.open", json!({"owner":"other","purpose":"spoof"}))["error"].is_string());
+    let first = a.call("shell.open", args.clone());
+    assert_eq!(first["status"], "pending", "{first}");
+    assert_eq!(first, a.call("shell.open", args.clone()));
+    let id = &first["requestId"];
+    assert!(b.status(id)["error"].is_string());
+    assert_eq!(s.status()["sessions"], json!([]));
+    assert_eq!(
+        a.call("relay.status", json!({"requestId":id,"cancel":true}))["status"],
+        "cancelled"
+    );
+    assert!(s.decide(id, true)["error"].is_string());
+    let pending = a.call("shell.open", args.clone());
+    s.decide(&pending["requestId"], false);
+    assert_eq!(a.status(&pending["requestId"])["status"], "denied");
+    assert_eq!(s.status()["sessions"], json!([]));
+    let v = a.approved(&mut s, "shell.open", args.clone());
+    let id = &v["sessionId"];
+    assert!(id.is_string(), "{v}");
+    let info = s.remember(id);
+    assert!(s.decide(&v["requestId"], true)["error"].is_string());
+    assert_eq!(a.call("shell.open", args)["sessionId"], *id);
+    assert_eq!(
+        a.call("shell.attach", json!({"alias":"build"}))["sessionId"],
+        *id
+    );
+    assert_eq!(
+        a.call("shell.open", json!({"purpose":"another","alias":"test"}))["status"],
+        "pending"
+    );
+    assert_eq!(s.status()["sessions"].as_array().unwrap().len(), 1);
+    for tool in [
+        "shell.capture",
+        "shell.attach",
+        "shell.close",
+        "shell.recv",
+        "relay.history",
+    ] {
+        assert!(b.call(tool, json!({"sessionId":id}))["error"].is_string());
+    }
+    let task=a.approved(&mut s,"shell.exec",json!({"sessionId":id,"purpose":"test","command":"export TEST_VAR=works\ncat <<'END'\nhello world\nEND\nfalse"}));
+    assert_eq!(task["exitCode"], 1, "{task}");
+    let second = a.approved(
+        &mut s,
+        "shell.exec",
+        json!({"sessionId":id,"purpose":"verify","command":"test \"$TEST_VAR\" = works"}),
+    );
+    assert_eq!(second["exitCode"], 0, "{second}");
+    let screen = a.call("shell.capture", json!({"sessionId":id}));
+    assert!(
+        screen["output"].as_str().unwrap().contains("hello world"),
+        "{screen}"
+    );
+    assert!(!screen
+        .to_string()
+        .contains(info["socket"].as_str().unwrap()));
+    let recv = a.call("shell.recv", json!({"sessionId":id}));
+    assert!(
+        recv["output"].as_str().unwrap().contains("hello world"),
+        "{recv}"
+    );
+    assert_eq!(a.call("shell.recv", json!({"sessionId":id}))["output"], "");
+    let pending = a.call(
+        "shell.exec",
+        json!({"sessionId":id,"purpose":"test","command":"echo should_not_run"}),
+    );
+    s.admin(json!({"action":"revoke","id":id}));
+    assert!(s.decide(&pending["requestId"], true)["error"].is_string());
+    assert!(a.call("shell.capture", json!({"sessionId":id}))["error"].is_string());
+    let recover = json!({"sessionId":id,"recover":true,"purpose":"recover"});
+    assert_eq!(
+        b.approved(&mut s, "shell.attach", recover.clone())["sessionId"],
+        *id
+    );
+    b.http("DELETE", Value::Null, "");
+    sleep(Duration::from_millis(500));
+    assert_eq!(s.status()["sessions"][0]["owner"], Value::Null);
+    assert_eq!(
+        a.approved(&mut s, "shell.attach", recover.clone())["sessionId"],
+        *id
+    );
+    s.restart();
+    let c = Agent::new(&s);
+    assert_eq!(s.status()["sessions"][0]["owner"], Value::Null);
+    assert_eq!(s.remember(id)["socket"], info["socket"]);
+    assert_eq!(
+        c.approved(&mut s, "shell.attach", recover)["sessionId"],
+        *id
+    );
+    assert_eq!(
+        c.call("shell.close", json!({"sessionId":id}))["status"],
+        "closed"
+    );
+}
+
+struct Viewer(Child);
+impl Viewer {
+    fn new(s: &Server, id: &Value, readonly: bool) -> Self {
+        let id = id.as_str().unwrap();
+        assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+        let mut c = Command::new("/usr/bin/script");
+        let arg = if readonly { "--readonly" } else { "" };
+        c.env_clear()
+            .env("TERM", "xterm-256color")
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", s.dir.path())
+            .env("XDG_RUNTIME_DIR", s.dir.path())
+            .env("XDG_DATA_HOME", s.dir.path())
+            .env("BIN", BIN)
+            .args([
+                "-qec",
+                &format!("exec \"$BIN\" connect {id} {arg}"),
+                "/dev/null",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null());
+        Self(c.spawn().unwrap())
+    }
+}
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        if let Some(mut stdin) = self.0.stdin.take() {
+            let _ = stdin.write_all(b"\x02d");
+            sleep(Duration::from_millis(100));
+        }
+        for _ in 0..20 {
+            if let Ok(Some(_)) = self.0.try_wait() {
+                return;
+            }
+            sleep(Duration::from_millis(50));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn clients(s: &mut Server, readers: u64, writers: u64) {
+    for _ in 0..70 {
+        let state = s.status();
+        let v = &state["sessions"][0];
+        if v["readers"] == readers && v["writers"] == writers {
+            return;
+        }
+        sleep(Duration::from_millis(60))
+    }
+    panic!(
+        "expected {readers} readers, {writers} writers, got {}",
+        s.status()
+    );
+}
+#[test]
+#[ignore]
+fn real_tty_takeover() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let v = a.approved(&mut s, "shell.open", json!({"purpose":"tty test"}));
+    let id = &v["sessionId"];
+    s.remember(id);
+    let reader = Viewer::new(&s, id, true);
+    clients(&mut s, 1, 0);
+    let args = json!({"sessionId":id,"purpose":"exclusive","command":"echo pending"});
+    let pending = a.call("shell.exec", args.clone());
+    assert_eq!(pending["status"], "pending");
+    let one = Viewer::new(&s, id, false);
+    clients(&mut s, 1, 1);
+    let two = Viewer::new(&s, id, false);
+    clients(&mut s, 1, 2);
+    assert_eq!(
+        a.call("shell.exec", args.clone())["error"],
+        "SESSION_EXCLUSIVE"
+    );
+    assert!(a.call("shell.capture", json!({"sessionId":id}))["output"].is_string());
+    drop(one);
+    clients(&mut s, 1, 1);
+    assert_eq!(
+        a.call("shell.close", json!({"sessionId":id}))["error"],
+        "SESSION_EXCLUSIVE"
+    );
+    drop(two);
+    clients(&mut s, 1, 0);
+    assert_eq!(a.status(&pending["requestId"])["status"], "taken_over");
+    assert!(s.decide(&pending["requestId"], true)["error"].is_string());
+    assert_eq!(a.call("shell.exec", args)["status"], "pending");
+    drop(reader);
+    clients(&mut s, 0, 0);
+    assert_eq!(
+        a.call("shell.close", json!({"sessionId":id}))["status"],
+        "closed"
+    );
+}
+#[test]
+#[ignore]
+fn file_approvals_and_revocation() {
+    use sha2::{Digest, Sha256};
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let b = Agent::new(&s);
+    let v = a.approved(&mut s, "shell.open", json!({"purpose":"files"}));
+    let id = &v["sessionId"];
+    s.remember(id);
+    let bytes = b"hello";
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let req = json!({"sessionId":id,"path":"test","purpose":"approve bytes","phase":"begin","size":5,"sha256":hash});
+    let task = a.approved(&mut s, "fs.upload", req);
+    let chunk = json!({"sessionId":id,"taskId":task["taskId"],"phase":"chunk","offset":0,"contentBase64":"aGVsbG8="});
+    assert!(b.call("fs.upload", chunk.clone())["error"].is_string());
+    assert_eq!(a.call("fs.upload", chunk)["sha256"], hash);
+    assert_eq!(fs::read(s.dir.path().join("test")).unwrap(), bytes);
+    std::os::unix::fs::symlink("/tmp", s.dir.path().join("link")).unwrap();
+    for path in ["link", "..", "/"] {
+        assert!(a.call("fs.list", json!({"sessionId":id,"path":path}))["error"].is_string());
+    }
+    let task = a.approved(
+        &mut s,
+        "fs.download",
+        json!({"sessionId":id,"purpose":"download","phase":"begin","path":"test"}),
+    );
+    s.admin(json!({"action":"revoke","id":id}));
+    a.approved(
+        &mut s,
+        "shell.attach",
+        json!({"sessionId":id,"purpose":"recover","recover":true}),
+    );
+    assert!(a.call(
+        "fs.download",
+        json!({"sessionId":id,"phase":"chunk","offset":0,"taskId":task["taskId"]})
+    )["error"]
+        .is_string());
+    assert_eq!(
+        a.call("shell.close", json!({"sessionId":id}))["status"],
+        "closed"
+    );
+}
+
+#[test]
+#[ignore]
+fn personal_session_cannot_be_claimed_and_natural_exit_is_reaped() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let session = s.admin(json!({"action":"create","workspace":s.dir.path(),"alias":"personal"}));
+    let id = &session["result"]["sessionId"];
+    let info = s.remember(id);
+    let sock = info["socket"].as_str().unwrap();
+    let r = a.call(
+        "shell.attach",
+        json!({"sessionId":id,"recover":true,"purpose":"attempt"}),
+    );
+    assert!(s.decide(&r["requestId"], true)["error"].is_string());
+    assert!(a.call("shell.capture", json!({"sessionId":id}))["error"].is_string());
+    let status = Command::new("/usr/bin/tmux")
+        .args(["-N", "-S", sock, "send-keys", "-t", "%0", "exit", "Enter"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for _ in 0..40 {
+        if s.status()["sessions"] == json!([]) {
+            assert!(!std::path::Path::new(sock).exists());
+            return;
+        }
+        sleep(Duration::from_millis(100))
+    }
+    panic!("terminal not reaped");
+}
+
+#[test]
+#[ignore]
+fn registration_failure_rolls_back() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let db = rusqlite::Connection::open(s.dir.path().join("tmuxserver/state.sqlite3")).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_record BEFORE INSERT ON terminals BEGIN SELECT RAISE(FAIL,'test failure'); END;").unwrap();
+    let r = a.call("shell.open", json!({"purpose":"rollback"}));
+    let id = &r["requestId"];
+    assert!(s.decide(id, true)["error"].is_string());
+    assert_eq!(a.status(id)["status"], "failed");
+    assert_eq!(s.status()["sessions"], json!([]));
+    assert!(s.decide(id, true)["error"].is_string());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM terminals", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+#[ignore]
+fn approved_tools_and_redaction() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let root = s.dir.path().to_path_buf();
+    let v = a.approved(
+        &mut s,
+        "shell.open",
+        json!({"purpose":"tools","workspace":root}),
+    );
+    let id = &v["sessionId"];
+    s.remember(id);
+    for name in [
+        "relay.status",
+        "relay.targets",
+        "relay.templates",
+        "relay.redaction",
+        "shell.list_sessions",
+    ] {
+        assert!(a.call(name, json!({}))["error"].is_null());
+    }
+    let input = json!({"sessionId":id,"data":"export ANSWER=42\n","purpose":"set variable"});
+    assert_eq!(
+        a.approved(&mut s, "shell.send", input)["status"],
+        "completed"
+    );
+    let task=a.approved(&mut s,"shell.exec",json!({"sessionId":id,"purpose":"check variable","command":"echo token=abcdefg\ntest \"$ANSWER\" = 42"}));
+    assert_eq!(task["exitCode"], 0, "{task}");
+    assert!(!task.to_string().contains("abcdefg"));
+    let history = a.call("relay.history", json!({"sessionId":id}));
+    assert!(history["history"].is_array());
+    assert!(!history.to_string().contains("abcdefg"));
+    assert_eq!(
+        a.approved(
+            &mut s,
+            "shell.raw",
+            json!({"sessionId":id,"on":true,"purpose":"keyboard"})
+        )["status"],
+        "completed"
+    );
+    assert_eq!(
+        a.call("shell.raw", json!({"sessionId":id,"on":false}))["status"],
+        "completed"
+    );
+    assert_eq!(
+        a.approved(
+            &mut s,
+            "shell.signal",
+            json!({"sessionId":id,"signal":"SIGINT"})
+        )["status"],
+        "completed"
+    );
+    let file = json!({"sessionId":id,"path":"sub/test","purpose":"file test"});
+    let dir = json!({"sessionId":id,"path":"sub","purpose":"directory test"});
+    assert_eq!(
+        a.approved(&mut s, "fs.mkdir", dir.clone())["status"],
+        "completed"
+    );
+    let mut put = file.clone();
+    put["contentBase64"] = json!("dGVzdA==");
+    assert_eq!(a.approved(&mut s, "fs.put", put)["status"], "completed");
+    assert_eq!(
+        a.call("fs.stat", json!({"sessionId":id,"path":"sub/test"}))["size"],
+        4
+    );
+    assert_eq!(
+        a.call("fs.list", json!({"sessionId":id,"path":"sub"}))["entries"],
+        json!(["test"])
+    );
+    assert_eq!(
+        a.approved(&mut s, "fs.get", file.clone())["contentBase64"],
+        "dGVzdA=="
+    );
+    for obj in [file, dir] {
+        assert_eq!(a.approved(&mut s, "fs.rm", obj)["status"], "completed")
+    }
+    assert_eq!(
+        a.call("shell.close", json!({"sessionId":id}))["status"],
+        "closed"
+    );
+}
+
+#[test]
+#[ignore]
+fn policy_history_and_backup() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let cfg = json!({"reviewMode":"semi","rules":[{"name":"block","kind":"blacklist","pattern":"echo blocked"}],
+        "redaction":[{"keyword":"private-example","label":"NAME","description":"test placeholder"}],
+        "templates":[{"name":"diagnose","command":"echo private-example","allowDirectSend":true}],"delegationEnabled":true});
+    let save = s.admin(json!({"action":"configure","config":cfg}));
+    assert_eq!(save["result"]["status"], "saved", "{save}");
+    let v = a.approved(
+        &mut s,
+        "shell.open",
+        json!({"purpose":"policy","alias":"one","cols":100,"rows":35}),
+    );
+    let id = &v["sessionId"];
+    s.remember(id);
+    assert_eq!(
+        a.call("relay.templates", json!({}))["templates"][0]["command"],
+        "echo «NAME»"
+    );
+    assert!(!a
+        .call("relay.redaction", json!({}))
+        .to_string()
+        .contains("private-example"));
+    let block = a.call(
+        "shell.exec",
+        json!({"sessionId":id,"command":"echo blocked","purpose":"blocked"}),
+    );
+    assert_eq!(block["error"], "BLACKLISTED", "{block}");
+    let resp = a.call(
+        "shell.exec",
+        json!({"sessionId":id,"command":"echo «NAME»","purpose":"mask","waitMs":3000}),
+    );
+    assert_eq!(resp["exitCode"], 0, "{resp}");
+    assert!(!resp.to_string().contains("private-example"));
+    let cap = a.call("shell.capture", json!({"sessionId":id}));
+    assert!(cap["output"].as_str().unwrap().contains("«NAME»"), "{cap}");
+    let history = a.call("relay.history", json!({"limit":2}));
+    assert_eq!(history["count"], 2, "{history}");
+    assert!(!history.to_string().contains("private-example"));
+    assert_eq!(history["commands"][1]["status"], "denied");
+    let one = a.call(
+        "shell.send",
+        json!({"sessionId":id,"data":"echo blo","purpose":"line"}),
+    );
+    assert_eq!(one["status"], "buffered");
+    let two = a.call(
+        "shell.send",
+        json!({"sessionId":id,"data":"cked\n","purpose":"line"}),
+    );
+    assert_eq!(two["error"], "BLACKLISTED");
+    let stats = s.admin(json!({"action":"stats"}));
+    assert!(
+        stats["result"]["commandCount"].as_u64().unwrap() >= 3,
+        "{stats}"
+    );
+    let pending = a.call(
+        "shell.exec",
+        json!({"sessionId":id,"command":"echo shutdown","purpose":"force test"}),
+    );
+    assert_eq!(pending["status"], "pending");
+    let cfg = s.admin(json!({"action":"config"}))["result"].clone();
+    assert_eq!(
+        s.admin(json!({"action":"configure","config":cfg}))["result"]["status"],
+        "saved"
+    );
+    assert!(s.decide(&pending["requestId"], true)["error"].is_string());
+    let record = s.admin(json!({"action":"recording","id":id}));
+    assert!(record["result"]["timeline"].is_array());
+    assert!(!record.to_string().contains("private-example"));
+    let backup = s.admin(json!({"action":"backup"}));
+    assert_eq!(backup["result"]["integrity"], "ok", "{backup}");
+    assert_eq!(
+        a.call("shell.close", json!({"sessionId":id}))["status"],
+        "closed"
+    );
+    s.restart();
+    assert_eq!(
+        s.admin(json!({"action":"config"}))["result"]["reviewMode"],
+        "semi"
+    );
+    let purged = s.admin(json!({"action":"batch","operation":"purge","ids":[id]}));
+    assert_eq!(purged["result"]["results"][0]["success"], true);
+}
+
+#[test]
+#[ignore]
+fn transfer_resume_and_rollback() {
+    use sha2::{Digest, Sha256};
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let v = a.approved(&mut s, "shell.open", json!({"purpose":"files"}));
+    let id = &v["sessionId"];
+    s.remember(id);
+    let path = s.dir.path().join("deep/path/file");
+    let mut req = json!({"sessionId":id,"phase":"begin","path":"deep/path/file","purpose":"test","size":5,
+        "sha256":format!("{:x}",Sha256::digest(b"hello")),"streams":2,"mode":416});
+    let task = a.approved(&mut s, "fs.upload", req.clone());
+    let chunk = |task: &Value, offset: u32, bytes: &str| json!({"sessionId":id,"taskId":task["taskId"],"phase":"chunk","offset":offset,"contentBase64":bytes});
+    assert_eq!(a.call("fs.upload", chunk(&task, 2, "bGxv"))["offset"], 0);
+    let state = a.call(
+        "fs.upload",
+        json!({"sessionId":id,"taskId":task["taskId"],"phase":"status"}),
+    );
+    assert_eq!(state["ranges"], json!([[2, 5]]));
+    assert_eq!(
+        a.call("fs.upload", chunk(&task, 0, "aGU="))["status"],
+        "completed"
+    );
+    assert_eq!(
+        a.call("fs.upload", chunk(&task, 0, "aGU="))["status"],
+        "completed"
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    req["overwrite"] = json!(true);
+    let bad = a.approved(&mut s, "fs.upload", req);
+    assert_eq!(
+        a.call("fs.upload", chunk(&bad, 0, "d29ybGQ="))["error"],
+        "CHECKSUM_MISMATCH"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"hello");
+    let down = a.approved(
+        &mut s,
+        "fs.download",
+        json!({"sessionId":id,"phase":"begin","path":"deep/path/file","purpose":"raw"}),
+    );
+    let data = a.call(
+        "fs.download",
+        json!({"sessionId":id,"taskId":down["taskId"],"phase":"chunk","offset":0}),
+    );
+    assert_eq!(data["contentBase64"], "aGVsbG8=");
+    fs::write(&path, b"changed").unwrap();
+    let retry = a.call(
+        "fs.download",
+        json!({"sessionId":id,"taskId":down["taskId"],"phase":"chunk","offset":0}),
+    );
+    assert_eq!(retry["error"], "SOURCE_CHANGED");
+    std::os::unix::fs::symlink("file", path.with_file_name("link")).unwrap();
+    let pending = a.call(
+        "fs.rm",
+        json!({"sessionId":id,"path":"deep","purpose":"preflight","recursive":true}),
+    );
+    assert!(s.decide(&pending["requestId"], true)["error"].is_string());
+    let blocked = a.status(&pending["requestId"]);
+    assert_eq!(blocked["status"], "failed", "{blocked}");
+    assert_eq!(blocked["error"], "INVALID_PATH", "{blocked}");
+    assert!(blocked["solution"].is_string());
+    assert_eq!(fs::read(&path).unwrap(), b"changed");
+    fs::remove_file(path.with_file_name("link")).unwrap();
+    a.approved(
+        &mut s,
+        "fs.rm",
+        json!({"sessionId":id,"path":"deep","purpose":"clean","recursive":true}),
+    );
+    assert!(!path.exists());
+    a.call("shell.close", json!({"sessionId":id}));
+}
+
+#[test]
+#[ignore]
+fn queue_and_takeover() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let v = a.approved(&mut s, "shell.open", json!({"purpose":"fifo"}));
+    let id = &v["sessionId"];
+    s.remember(id);
+    let start = |s: &mut Server, cmd: &str| {
+        let r = a.call(
+            "shell.exec",
+            json!({"purpose":"test","command":cmd,"sessionId":id}),
+        );
+        assert_eq!(r["status"], "pending", "{r}");
+        let reply = s.decide(&r["requestId"], true);
+        assert!(reply["error"].is_null(), "{reply}");
+        r["requestId"].clone()
+    };
+    start(&mut s, "sleep 1");
+    let q = start(&mut s, "echo queued");
+    assert_eq!(a.status(&q)["status"], "queued");
+    for _ in 0..70 {
+        if a.status(&q)["status"] == "completed" {
+            break;
+        }
+        sleep(Duration::from_millis(80))
+    }
+    assert_eq!(a.status(&q)["status"], "completed");
+    start(&mut s, "sleep 3");
+    let q = start(&mut s, "touch unexpected");
+    assert_eq!(a.status(&q)["status"], "queued");
+    let _writer = Viewer::new(&s, id, false);
+    clients(&mut s, 0, 1);
+    assert_eq!(a.status(&q)["status"], "taken_over");
+    sleep(Duration::from_secs(4));
+    assert!(!s.dir.path().join("unexpected").exists());
+}
+
+#[test]
+#[ignore]
+fn reviewer_retry_and_fallback() {
+    let mut s = Server::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/review", listener.local_addr().unwrap());
+    let cfg = json!({"ai":{"enabled":true,"apiUrl":url,"requestFormat":"custom-json","retryCount":1,"failureThreshold":2,"timeoutSec":2}});
+    let save = s.admin(json!({"action":"configure","config":cfg}));
+    assert_eq!(save["result"]["status"], "saved", "{save}");
+    let mock = std::thread::spawn(move || {
+        for body in [
+            r#"{}"#,
+            r#"{"decision":"approve","reason":"ok"}"#,
+            r#"{"decision":"reject","reason":"no"}"#,
+        ] {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&sock);
+            let mut size = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                    size = v.trim().parse().unwrap()
+                }
+            }
+            let mut bytes = vec![0; size];
+            reader.read_exact(&mut bytes).unwrap();
+            assert!(String::from_utf8(bytes).unwrap().contains("echo review"));
+            write!(
+                sock,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        }
+    });
+    let a = Agent::new(&s);
+    let v = a.approved(&mut s, "shell.open", json!({"purpose":"review"}));
+    let id = &v["sessionId"];
+    s.remember(id);
+    for (n, expected) in ["completed", "denied", "pending"].iter().enumerate() {
+        let r = a.call(
+            "shell.exec",
+            json!({"purpose":"test","sessionId":id,"command":format!("echo review{n}")}),
+        );
+        let mut status = r.clone();
+        for _ in 0..90 {
+            status = a.status(&r["requestId"]);
+            if status["status"] == *expected && (n != 2 || status["aiReviewState"] == "manual") {
+                break;
+            }
+            sleep(Duration::from_millis(80));
+        }
+        assert_eq!(status["status"], *expected, "{status}");
+        if n == 2 {
+            assert_eq!(status["aiReviewState"], "manual", "{status}");
+            assert_eq!(
+                s.admin(json!({"action":"aiStatus"}))["result"]["circuitOpen"],
+                true
+            );
+            s.decide(&r["requestId"], false);
+            assert_eq!(a.status(&r["requestId"])["status"], "denied");
+            assert_eq!(
+                s.admin(json!({"action":"aiReset"}))["result"]["circuitOpen"],
+                false
+            );
+        }
+    }
+    mock.join().unwrap();
+}
+
+#[test]
+#[ignore]
+fn independent_terminals_and_delegation() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let cfg = json!({"delegationEnabled":true,"maxSessions":4});
+    assert_eq!(
+        s.admin(json!({"action":"configure","config":cfg}))["result"]["status"],
+        "saved"
+    );
+    let mut jobs = vec![];
+    for n in 0..4 {
+        let v = a.approved(
+            &mut s,
+            "shell.open",
+            json!({"purpose":"parallel","alias":format!("task{n}")}),
+        );
+        let id = &v["sessionId"];
+        s.remember(id);
+        let args = json!({"sessionId":id,"command":format!("echo task{n}"),"purpose":"parallel"});
+        let first = a.approved(&mut s, "shell.exec", args.clone());
+        assert_eq!(first["status"], "completed", "{first}");
+        jobs.push(args);
+    }
+    std::thread::scope(|scope| {
+        for (n, mut args) in jobs.into_iter().enumerate() {
+            let agent = &a;
+            scope.spawn(move || {
+                args["waitMs"] = json!(5000);
+                let r = agent.call("shell.exec", args);
+                assert_eq!(r["reviewStatus"], "delegated", "{r}");
+                assert_eq!(r["output"].as_str().unwrap().trim(), format!("task{n}"));
+            });
+        }
+    });
+    let more = a.call("shell.open", json!({"alias":"extra","purpose":"quota"}));
+    assert_eq!(more["status"], "pending");
+    assert!(s.decide(&more["requestId"], true)["error"].is_string());
+    assert_eq!(
+        a.call("shell.list_sessions", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+#[ignore]
+fn help_and_actionable_errors_before_approval() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let guide = a.call("relay.help", json!({}));
+    assert_eq!(guide["tools"].as_array().unwrap().len(), 24);
+    assert!(guide["content"].as_str().unwrap().contains("shell.open"));
+    let exec = a.call("relay.help", json!({"tool":"shell.exec"}));
+    assert_eq!(exec["example"]["arguments"]["command"], "pwd");
+    assert!(exec["inputSchema"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("sessionId")));
+    let err = a.call("relay.targets", json!({}));
+    assert_eq!(err["error"], "NOT_AUTHORIZED");
+    let help = a.call("relay.help", json!({"error":err["error"]}));
+    assert_eq!(help["diagnostic"], err);
+    assert!(err["solution"].as_str().unwrap().contains("shell.open"));
+    let missing = a.call(
+        "shell.exec",
+        json!({"sessionId":"private-id","command":"sensitive"}),
+    );
+    assert_eq!(missing["field"], "purpose");
+    assert!(!missing.to_string().contains("sensitive"));
+    let wrong = a.call("shell.open", json!({"purpose":"test","reuse":"yes"}));
+    assert_eq!(wrong["field"], "reuse");
+    let missing = a.call(
+        "fs.upload",
+        json!({"phase":"begin","sessionId":"S","path":"file","purpose":"upload","size":3}),
+    );
+    assert_eq!(missing["field"], "sha256");
+    assert_eq!(
+        a.call("relay.help", json!({"topic":"invalid"}))["error"],
+        "UNKNOWN_TOPIC"
+    );
+    assert_eq!(s.status()["sessions"], json!([]));
+    assert_eq!(a.call("relay.status", json!({}))["pending"], json!([]));
+}
+
+#[test]
+#[ignore]
+fn portable_json_survives_restart_and_is_shared_with_desktop() {
+    let mut s = Server::new();
+    let path = s.dir.path().join("tmux-profolio.json");
+    assert_eq!(s.status()["configPath"], json!(path));
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let a = Agent::new(&s);
+    let request = a.call("shell.open", json!({"purpose":"Test appearance changes"}));
+    assert_eq!(request["status"], "pending");
+    s.admin(json!({"action":"appearance","theme":"light"}));
+    s.admin(json!({"action":"appearance","language":"en"}));
+    assert_eq!(s.status()["pending"][0]["requestId"], request["requestId"]);
+    let mut cfg = s.admin(json!({"action":"config"}))["result"].clone();
+    cfg["maxSessions"] = json!(11);
+    cfg["redaction"] = json!([{"keyword":"sample-only","label":"MASK"}]);
+    cfg["ai"]["model"] = json!("test-model");
+    assert_eq!(
+        s.admin(json!({"action":"configure","config":cfg}))["result"]["status"],
+        "saved"
+    );
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(doc["appearance"], json!({"theme":"light","language":"en"}));
+    assert_eq!(doc["port"], 17300);
+    assert_eq!(doc["policy"]["ai"]["model"], "test-model");
+    assert_eq!(doc["policy"]["redaction"][0]["keyword"], "sample-only");
+    assert_eq!(doc["policy"]["maxSessions"], 11);
+    s.admin(json!({"action":"stop"}));
+    assert!(s.child.wait().unwrap().success());
+    doc["policy"]["maxSessions"] = json!(17);
+    fs::write(&path, doc.to_string()).unwrap();
+    (s.child, s.addr) = start(&s.dir);
+    assert_eq!(s.status()["appearance"], doc["appearance"]);
+    assert_eq!(
+        s.admin(json!({"action":"config"}))["result"]["maxSessions"],
+        17
+    );
+    // Failed disk saves must not change the live policy or its snapshot.
+    fs::rename(&path, path.with_extension("bak")).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(s.admin(json!({"action":"configure","config":cfg}))["error"].is_string());
+    assert_eq!(
+        s.admin(json!({"action":"config"}))["result"]["maxSessions"],
+        17
+    );
+}

@@ -1,0 +1,446 @@
+mod core;
+mod diagnostics;
+mod export;
+mod files;
+mod local;
+mod mcp;
+mod policy;
+mod reviewer;
+mod settings;
+mod skill;
+mod storage;
+
+const NAME: &str = "tmux profolio";
+mod terminal;
+mod ui;
+
+use anyhow::{bail, ensure, Context, Result};
+use clap::{Parser, Subcommand};
+use core::Admin;
+use local::request;
+use std::{
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+use tmux_mcp_rs::managed_terminals::ManagedTerminalInfo;
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Args {
+    #[command(subcommand)]
+    command: Option<Action>,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// Start the local service without a GUI
+    Serve {
+        /// Override and remember the MCP port. Use 0 for a temporary free port.
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long, hide = true)]
+        background: bool,
+    },
+    /// Open the native management window
+    Desktop,
+    /// Show active sessions, requests and clients
+    Status,
+    History,
+    /// Query audit, commands, sessions, frames or AI history. --out exports all matching rows.
+    Query {
+        #[arg(value_parser=["audit","sessions","commands","frames","ai"])]
+        kind: String,
+        #[arg(long)]
+        session_id: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        risk: Option<String>,
+        #[arg(long)]
+        since: Option<i64>,
+        #[arg(long)]
+        until: Option<i64>,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Export chronological session metadata, commands and results
+    Recording {
+        id: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Inspect current policy or export it to a private JSON file
+    Config {
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Validate or replace the local policy from JSON
+    Configure {
+        path: PathBuf,
+        #[arg(long)]
+        check: bool,
+    },
+    /// Add missing built-in rules
+    Seed {
+        #[arg(value_parser=["risk","whitelist"])]
+        kind: String,
+    },
+    /// Simulate a decision without creating or writing a terminal
+    Simulate {
+        command: String,
+        #[arg(long, default_value = ".")]
+        workspace: PathBuf,
+        #[arg(long)]
+        raw: bool,
+    },
+    Stats,
+    Health,
+    Backup,
+    Ai {
+        #[arg(value_parser=["status","reset","test"],default_value="status")]
+        action: String,
+    },
+    Reject {
+        id: String,
+        reason: String,
+    },
+    Batch {
+        #[arg(value_parser=["close","purge","revoke","reject"])]
+        operation: String,
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// Create a personal session
+    Create {
+        #[arg(default_value = ".")]
+        workspace: PathBuf,
+        #[arg(long)]
+        alias: Option<String>,
+    },
+    /// Attach to an existing terminal in this TTY or GNOME Terminal
+    Connect {
+        id: String,
+        #[arg(long)]
+        window: bool,
+        #[arg(long)]
+        readonly: bool,
+    },
+    /// Review one pending request in a real TTY
+    Review {
+        id: String,
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
+    Revoke {
+        id: String,
+    },
+    Disconnect {
+        agent: String,
+    },
+    Close {
+        id: String,
+    },
+    /// Stop the service, preserving running tmux tasks
+    Stop,
+}
+fn directory(p: &Path) -> Result<String> {
+    terminal::workspace(p.canonicalize()?.to_str().context("invalid directory")?)
+}
+fn confirm(message: &str) -> Result<bool> {
+    ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "interactive TTY required"
+    );
+    print!("{message} [yes/no] ");
+    io::stdout().flush()?;
+    let mut buf = String::new();
+    io::stdin().read_line(&mut buf)?;
+    match buf.trim() {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        _ => bail!("cancelled"),
+    }
+}
+fn connect(id: &str, window: bool, readonly: bool) -> Result<()> {
+    ensure!(
+        window || (io::stdin().is_terminal() && io::stdout().is_terminal()),
+        "connect requires a TTY or --window"
+    );
+    let v = request(Admin::Connect {
+        id: id.into(),
+        readonly,
+    })?;
+    let info: ManagedTerminalInfo = serde_json::from_value(v["info"].clone())?;
+    let before: Vec<u32> = serde_json::from_value(v["before"].clone())?;
+    ensure!(
+        Path::new(&info.socket).is_absolute()
+            && info
+                .session_id
+                .strip_prefix('$')
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())),
+        "invalid attach descriptor"
+    );
+    // Adapted from tmux-mcp terminal_cli::attach_command and managed_terminals::viewer_arguments.
+    let mut cmd = if window {
+        let mut c = Command::new("/usr/bin/gnome-terminal");
+        c.arg("--window")
+            .arg(format!("--title={}", info.title))
+            .args(["--", "/usr/bin/tmux"]);
+        c
+    } else {
+        Command::new("/usr/bin/tmux")
+    };
+    cmd.args([
+        "-N",
+        "-S",
+        &info.socket,
+        "-f",
+        "/dev/null",
+        "attach-session",
+    ])
+    .env_remove("TMUX")
+    .env_remove("TMUX_PANE");
+    if readonly {
+        cmd.arg("-r");
+    }
+    cmd.args(["-t", &info.session_id]);
+    if !window {
+        ensure!(cmd.status()?.success(), "attach failed");
+        return Ok(());
+    }
+    let fallback = format!(
+        "请在已有终端运行 tmux-profolio connect {id}{}",
+        if readonly { " --readonly" } else { "" }
+    );
+    let mut launcher = cmd.spawn().context(fallback.clone())?;
+    let mut exited = false;
+    for _ in 0..60 {
+        if !exited {
+            if let Some(code) = launcher.try_wait()? {
+                ensure!(code.success(), "{fallback}");
+                exited = true;
+            }
+        }
+        if request(Admin::Confirm {
+            id: id.into(),
+            readonly,
+            before: before.clone(),
+        })?["attached"]
+            == true
+        {
+            if !exited {
+                thread::spawn(move || launcher.wait());
+            }
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    if !exited {
+        let _ = launcher.kill();
+        let _ = launcher.wait();
+    }
+    bail!("attach timed out. {fallback}")
+}
+fn desktop() -> Result<()> {
+    ensure!(
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        "no desktop session, run tmux-profolio serve"
+    );
+    if request(Admin::Status).is_err() {
+        let mut child = Command::new(std::env::current_exe()?)
+            .args(["serve", "--background"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        for _ in 0..60 {
+            if request(Admin::Status).is_ok() {
+                break;
+            }
+            ensure!(
+                child.try_wait()?.is_none(),
+                "service startup failed, run tmux-profolio serve for diagnostics"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+        request(Admin::Status)?;
+        thread::spawn(move || child.wait());
+    }
+    ui::run()
+}
+fn main() -> Result<()> {
+    let action = match Args::parse().command.unwrap_or(Action::Desktop) {
+        Action::Serve { port, background } => return local::start(port, background),
+        Action::Desktop => return desktop(),
+        Action::Status => Admin::Status,
+        Action::History => Admin::History,
+        Action::Query {
+            kind,
+            session_id,
+            id,
+            agent,
+            search,
+            status,
+            risk,
+            since,
+            until,
+            offset,
+            limit,
+            out,
+        } => {
+            let query = storage::Query {
+                kind,
+                session_id,
+                id,
+                agent,
+                search,
+                status,
+                risk,
+                since,
+                until,
+                offset,
+                limit,
+                cursor: None,
+                ceiling: None,
+            };
+            if let Some(p) = out {
+                println!("已导出 {} 条记录", export::all(query, &p)?);
+                return Ok(());
+            }
+            Admin::Query { query }
+        }
+        Action::Recording { id, out } => {
+            if let Some(p) = out {
+                return export::save(&p, &request(Admin::Recording { id })?);
+            }
+            Admin::Recording { id }
+        }
+        Action::Config { out } => {
+            if let Some(p) = out {
+                return export::save(&p, &request(Admin::Config)?);
+            }
+            Admin::Config
+        }
+        Action::Configure { path, check } => {
+            let config: policy::Config = serde_json::from_slice(&std::fs::read(&path)?)?;
+            let policy = policy::Policy::new(config)?;
+            if check {
+                println!("配置校验通过");
+                return Ok(());
+            }
+            println!(
+                "审批模式 {}，直发 {}，本机 AI {}",
+                policy.config.review_mode, policy.config.direct_send_mode, policy.config.ai.enabled
+            );
+            ensure!(confirm("确认替换策略并取消待批申请及传输？")?, "cancelled");
+            Admin::Configure {
+                config: Box::new(policy.config),
+            }
+        }
+        Action::Seed { kind } => {
+            ensure!(
+                confirm("确认导入规则并使旧的待批请求及传输失效？")?,
+                "cancelled"
+            );
+            Admin::Seed { kind }
+        }
+        Action::Simulate {
+            command,
+            workspace,
+            raw,
+        } => {
+            let (tool, args) = if raw {
+                ("shell.send", serde_json::json!({"data":command,"raw":true}))
+            } else {
+                ("shell.exec", serde_json::json!({"command":command}))
+            };
+            Admin::Simulate {
+                workspace: directory(&workspace)?,
+                tool: tool.into(),
+                args,
+            }
+        }
+        Action::Stats => Admin::Stats,
+        Action::Health => Admin::Health,
+        Action::Backup => Admin::Backup,
+        Action::Ai { action } => match action.as_str() {
+            "test" => Admin::AiTest,
+            "reset" => Admin::AiReset,
+            _ => Admin::AiStatus,
+        },
+        Action::Reject { id, reason } => Admin::Reject { id, reason },
+        Action::Batch { operation, ids } => {
+            ensure!(
+                confirm(&format!("确认批量执行 {operation} {ids:?}？"))?,
+                "cancelled"
+            );
+            Admin::Batch { operation, ids }
+        }
+        Action::Create { workspace, alias } => Admin::Create {
+            workspace: directory(&workspace)?,
+            alias,
+        },
+        Action::Connect {
+            id,
+            window,
+            readonly,
+        } => return connect(&id, window, readonly),
+        Action::Review { id, workspace } => {
+            let v = request(Admin::Status)?;
+            let r = v["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["requestId"] == id)
+                .context("NOT_PENDING")?;
+            println!("{}", serde_json::to_string_pretty(r)?);
+            let workspace = if r["tool"] == "shell.open" {
+                let path = workspace
+                    .or_else(|| r["args"]["workspace"].as_str().map(PathBuf::from))
+                    .unwrap_or(std::env::current_dir()?);
+                let root = directory(&path)?;
+                println!("工作区 {root:?}");
+                Some(root)
+            } else {
+                None
+            };
+            let approve = confirm("以当前系统账号执行以上请求？客户端名称为自报信息")?;
+            Admin::Decide {
+                id,
+                approve,
+                workspace,
+            }
+        }
+        Action::Revoke { id } => Admin::Revoke { id },
+        Action::Disconnect { agent } => Admin::Disconnect { agent },
+        Action::Close { id } => {
+            ensure!(
+                confirm(&format!("结束终端 {id} 及其中的任务？"))?,
+                "cancelled"
+            );
+            Admin::Close { id }
+        }
+        Action::Stop => {
+            println!("{}", request(Admin::Status)?["sessions"]);
+            ensure!(
+                confirm("停止服务并撤销全部授权？运行中的终端将保留")?,
+                "cancelled"
+            );
+            Admin::Stop
+        }
+    };
+    println!("{}", serde_json::to_string_pretty(&request(action)?)?);
+    Ok(())
+}
