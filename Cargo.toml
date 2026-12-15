@@ -13,8 +13,8 @@ clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts","glow","x11","wayland"] }
 serde = { version = "1", features = ["derive"] }
 regex = "1"
+ring = "0.17"
 chrono = "0.4"
-httparse = "1"
 rustix = { version = "1", features = ["process", "fs", "net"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
@@ -25,6 +25,7 @@ tmux-mcp-rs = { path = "vendor/tmux-mcp", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util","process","macros","net","rt-multi-thread","time","signal","sync"] }
 uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

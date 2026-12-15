@@ -11,6 +11,10 @@ pub(super) struct Console {
     confirm_ai: bool,
     edit_ai: bool,
     ai_notice: String,
+    model_key: String,
+    clear_model_key: bool,
+    ai_refresh: Option<Instant>,
+    agent_draft: Value,
     config: Value,
     group: usize,
     search: String,
@@ -83,7 +87,7 @@ fn label(field: &str, lang: Language) -> &str {
         "priority" => lang.pick("优先级", "Priority"),
         "sortOrder" => lang.pick("排序", "Sort order"),
         "deniedTools" => lang.pick("禁止工具（每行一个）", "Blocked tools (one per line)"),
-        "apiUrl" => lang.pick("本机地址", "Local URL"),
+        "apiUrl" => lang.pick("模型接口地址", "Model endpoint"),
         "requestFormat" => lang.pick("接口格式", "API format"),
         "requirements" => lang.pick("审核要求", "Review instructions"),
         "model" => lang.pick("模型", "Model"),
@@ -259,11 +263,9 @@ impl Console {
                 }
                 self.reload()?;
             }
-            5 => {
-                if self.config.is_null() {
-                    self.preview = None;
-                    self.config = request(Admin::Config)?;
-                }
+            5 if self.config.is_null() => {
+                self.preview = None;
+                self.config = request(Admin::Config)?;
             }
             _ => {}
         }
@@ -379,7 +381,27 @@ impl Console {
         }
         Ok(())
     }
-    pub(super) fn ai_settings(&mut self, ui: &mut egui::Ui, lang: Language) -> Result<()> {
+    pub(super) fn open_ai_history(&mut self) -> Result<()> {
+        self.kind = "ai".into();
+        self.offset = 0;
+        self.search.clear();
+        self.session.clear();
+        self.status.clear();
+        self.level.clear();
+        self.enter(4)
+    }
+
+    pub(super) fn ai_settings(&mut self, ui: &mut egui::Ui, lang: Language) -> Result<bool> {
+        if self
+            .ai_refresh
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
+        {
+            self.ai_refresh = Some(Instant::now());
+            // Rendering and editing remain available when the background service is offline.
+            if let Ok(status) = request(Admin::AiStatus) {
+                self.ai = status;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(lang.pick("AI 审核 API", "AI review API"))
@@ -392,7 +414,10 @@ impl Console {
                 lang.pick("未开启", "Disabled")
             });
         });
-        ui.label(lang.pick("仅支持本机 HTTP 接口。启用后模型可审核非严重普通命令，创建终端仍需人工批准。", "A local HTTP model can review non-critical commands. Creating a terminal always requires human approval."));
+        ui.label(lang.pick(
+            "支持 HTTPS 和本机 HTTP。模型可审核符合条件的命令。创建终端仍需人工批准。",
+            "Use HTTPS or loopback HTTP to review eligible commands. Terminal creation requires your approval.",
+        ));
         if self.ai_draft.is_null() {
             if ui
                 .button(lang.pick("重新读取配置", "Reload configuration"))
@@ -400,8 +425,9 @@ impl Console {
             {
                 self.enter(6)?;
             }
-            return Ok(());
+            return Ok(false);
         }
+        let mut history = false;
         ui.horizontal_wrapped(|ui| {
             if ui
                 .button(if self.edit_ai {
@@ -414,18 +440,52 @@ impl Console {
                 self.edit_ai = !self.edit_ai;
                 self.confirm_ai = false;
             }
-            if !self.edit_ai {
-                ui.monospace(text(&self.ai_draft["apiUrl"]));
-                ui.label(text(&self.ai_draft["model"]));
-            }
+            history = ui
+                .button(lang.pick("查看 AI 审核历史", "AI review history"))
+                .clicked();
         });
-        if !self.edit_ai {
-            return Ok(());
+        if self.edit_ai {
+            self.ai_form(ui, lang)?;
         }
+        if !self.ai_notice.is_empty() {
+            ui.colored_label(ui.visuals().hyperlink_color, &self.ai_notice);
+        }
+        self.ai_status(ui, lang)?;
+        Ok(history)
+    }
+
+    fn ai_form(&mut self, ui: &mut egui::Ui, lang: Language) -> Result<()> {
         let previous = self.ai_draft.clone();
         for field in ["enabled", "apiUrl", "model", "requestFormat"] {
             editor(ui, field, &mut self.ai_draft[field], 6, lang);
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.pick("模型 API 密钥", "Model API key"));
+            let key = ui.add_enabled(
+                !self.clear_model_key,
+                egui::TextEdit::singleline(&mut self.model_key)
+                    .password(true)
+                    .hint_text(if self.ai["credentialConfigured"] == true {
+                        lang.pick("已保存，留空沿用", "Saved. Leave blank to keep it.")
+                    } else {
+                        lang.pick("可选", "Optional")
+                    }),
+            );
+            let clear = ui.checkbox(
+                &mut self.clear_model_key,
+                lang.pick("清除已保存密钥", "Clear saved key"),
+            );
+            if key.changed() || clear.changed() {
+                self.confirm_ai = false;
+            }
+        });
+        if self.ai["usingEnvironmentKey"] == true {
+            ui.label(lang.pick(
+                "使用启动时的 AI_REVIEW_API_KEY，仅限原接口。",
+                "Using AI_REVIEW_API_KEY for the original endpoint.",
+            ));
+        }
+        ui.weak(lang.pick("模型将收到脱密后的命令、用途、风险、所选历史和审核要求。请确认接口可信。","Only use a trusted endpoint. It receives filtered commands, purposes, risks, selected history and your instructions."));
         ui.collapsing(
             lang.pick(
                 "审核要求、超时与重试",
@@ -447,15 +507,15 @@ impl Console {
             self.ai_notice.clear();
             self.confirm_ai = false;
         }
-        let mut action = None;
+        let mut test = false;
         let mut reload = false;
         let mut save = false;
         ui.horizontal_wrapped(|ui| {
             if self.confirm_ai {
                 save = ui
                     .button(lang.pick(
-                        "确认保存并取消待批、排队及传输任务",
-                        "Save and cancel pending requests, queued jobs and transfers",
+                        "确认保存，现有 AI 请求转人工",
+                        "Save and move current AI reviews to manual review",
                     ))
                     .clicked();
                 if ui.button(lang.pick("取消", "Cancel")).clicked() {
@@ -471,75 +531,214 @@ impl Console {
                 reload = ui
                     .button(lang.pick("放弃修改", "Discard changes"))
                     .clicked();
-                if ui
-                    .button(lang.pick("测试已保存接口", "Test saved API"))
-                    .clicked()
-                {
-                    action = Some(Admin::AiTest);
-                }
-                if ui.button(lang.pick("刷新状态", "Refresh status")).clicked() {
-                    action = Some(Admin::AiStatus);
-                }
-                if ui
-                    .button(lang.pick("恢复审核队列", "Resume queue"))
-                    .clicked()
-                {
-                    action = Some(Admin::AiReset);
-                }
+                test = ui
+                    .add_enabled(
+                        self.ai["lastTest"]["status"] != "testing",
+                        egui::Button::new(lang.pick("测试当前配置", "Test current settings")),
+                    )
+                    .clicked();
             }
         });
         if reload {
             self.ai_draft = request(Admin::Config)?["ai"].take();
+            self.model_key.clear();
+            self.clear_model_key = false;
             self.ai_notice.clear();
         }
-        if save {
-            self.confirm_ai = false;
-            let mut cfg: Config = serde_json::from_value(request(Admin::Config)?)?;
-            cfg.ai = serde_json::from_value(self.ai_draft.clone())?;
-            cfg.ai.validate()?;
-            request(Admin::Configure {
-                config: Box::new(cfg),
-            })?;
-            self.ai_notice = lang.pick("AI 配置已保存", "AI settings saved").into();
-            action = Some(Admin::AiStatus);
-        }
-        if let Some(a) = action {
-            self.ai = request(a)?;
-            match self.ai["lastTest"]["status"].as_str() {
-                Some("testing") => {
-                    self.ai_notice = lang
-                        .pick(
-                            "正在测试已保存的接口，请刷新状态查看结果。",
-                            "Testing the saved endpoint. Refresh status for results.",
-                        )
-                        .into()
-                }
-                Some("success") => {
-                    self.ai_notice = lang
-                        .pick("接口连接测试成功", "Connection test passed")
-                        .into()
-                }
-                Some("failed") => {
-                    self.ai_notice = ui_format!(
-                        lang,
-                        "接口连接测试失败  {}",
-                        "Connection test failed  {}",
-                        text(&self.ai["lastTest"]["error"])
-                    )
-                }
-                _ => {}
+        if save || test {
+            let config = Box::new(serde_json::from_value(self.ai_draft.clone())?);
+            let model_api_key = if self.clear_model_key {
+                Some(String::new())
+            } else if self.model_key.trim().is_empty() {
+                None
+            } else {
+                Some(self.model_key.clone())
+            };
+            if test {
+                self.ai = request(Admin::AiTestDraft {
+                    config,
+                    model_api_key,
+                })?;
+                self.ai_notice.clear();
+            } else {
+                request(Admin::AiConfigure {
+                    config,
+                    model_api_key,
+                })?;
+                self.model_key.clear();
+                self.clear_model_key = false;
+                self.confirm_ai = false;
+                self.ai_notice = lang.pick("AI 配置已保存", "AI settings saved").into();
+                self.ai = request(Admin::AiStatus)?;
             }
         }
-        if !self.ai_notice.is_empty() {
-            ui.colored_label(ui.visuals().hyperlink_color, &self.ai_notice);
+        Ok(())
+    }
+
+    fn ai_status(&mut self, ui: &mut egui::Ui, lang: Language) -> Result<()> {
+        let test = &self.ai["lastTest"];
+        match test["status"].as_str() {
+            Some("testing") => {
+                ui.label(lang.pick("正在测试模型接口…", "Testing the model endpoint…"));
+            }
+            Some("success" | "failed") => {
+                let title = if test["decisionParsed"] == true {
+                    lang.pick("连接成功，决策可解析", "Connected. Decision parsed.")
+                } else if test["ok"] == true {
+                    lang.pick(
+                        "接口可达，未收到有效审批决策",
+                        "Endpoint reachable. No valid decision received.",
+                    )
+                } else {
+                    lang.pick("接口测试失败", "Endpoint test failed")
+                };
+                ui.strong(title);
+                ui.weak(format!(
+                    "{}  ·  {}  ·  {}",
+                    text(&test["apiUrl"]),
+                    text(&test["model"]),
+                    text(&test["requestFormat"])
+                ));
+                ui.label(format!(
+                    "HTTP {}  ·  {} ms  ·  {}",
+                    test["httpStatus"]
+                        .as_u64()
+                        .map_or("—".into(), |n| n.to_string()),
+                    test["elapsedMs"].as_u64().unwrap_or(0),
+                    test["decision"]
+                        .as_str()
+                        .or(test["errorCode"].as_str())
+                        .unwrap_or("")
+                ));
+                if let Some(error) = test["error"].as_str() {
+                    ui.label(if lang == Language::En {
+                        error
+                    } else {
+                        match text(&test["errorCode"]) {
+                            "AI_PARSE" => {
+                                "请让模型返回包含 decision（approve 或 reject）的 JSON 对象。"
+                            }
+                            "AI_CONNECT" => "无法连接，请检查地址、网络及 TLS 证书。",
+                            "AI_TIMEOUT" => "请求超时，请检查接口或增加超时时间。",
+                            "AI_HTTP" => match test["httpStatus"].as_u64() {
+                                Some(401 | 403) => "请检查模型密钥及调用权限。",
+                                Some(404) => "请检查接口路径和模型名称。",
+                                Some(429) => "请检查调用额度或稍后重试。",
+                                Some(300..=399) => "禁止自动跳转，请填写最终接口地址。",
+                                _ => "请检查模型、接口格式和服务状态。",
+                            },
+                            _ => error,
+                        }
+                    });
+                }
+            }
+            _ => {}
         }
-        ui.collapsing(
-            lang.pick(
-                "审核队列与连接测试结果",
-                "Review queue and connection test results",
-            ),
-            |ui| show(ui, &self.ai),
-        );
+        let mut action = None;
+        ui.collapsing(lang.pick("按 Agent 设置审核", "Per-agent review"), |ui| {
+            let agents = rows(&self.ai["agents"]);
+            if agents.is_empty() {
+                ui.label(lang.pick("当前没有已连接的 Agent","No connected agents"));
+                return;
+            }
+            ui.weak(lang.pick("仅当前连接有效。留空沿用全局要求，修改后该连接正在审核的请求转人工。",
+                "Applies to this connection. Blank instructions inherit the global ones. Changes move its current reviews to manual review."));
+            for agent in agents {
+                let id = text(&agent["id"]);
+                ui.push_id(id,|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(text(&agent["name"]));
+                        ui.monospace(id);
+                        ui.label(if agent["enabled"] == true {lang.pick("跟随全局开关","Follow global switch")} else {lang.pick("停用 AI","AI off")});
+                        if ui.button(lang.pick("编辑","Edit")).clicked() {
+                            self.agent_draft=agent.clone();
+                        }
+                    });
+                    if text(&self.agent_draft["id"])==id {
+                        for field in ["enabled","requirements"] {
+                            editor(ui,field,&mut self.agent_draft[field],6,lang);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button(lang.pick("保存连接设置","Save for connection")).clicked(){
+                                action=Some(Admin::AiAgent{agent:id.to_owned(),enabled:self.agent_draft["enabled"]==true,
+                                    requirements:text(&self.agent_draft["requirements"]).to_owned()});
+                            }
+                            if ui.button(lang.pick("取消","Cancel")).clicked(){self.agent_draft=Value::Null;}
+                        });
+                    }
+                });
+            }
+        });
+        ui.collapsing(lang.pick("实时审核队列", "Live review queue"), |ui| {
+            let queue = rows(&self.ai["queue"]);
+            if queue.is_empty() {
+                ui.label(lang.pick("当前没有 AI 审核请求", "No AI reviews in progress"));
+            }
+            for row in queue {
+                ui.push_id(text(&row["requestId"]), |ui| {
+                    let state = match text(&row["state"]) {
+                        "reviewing" => lang.pick("审核中", "Reviewing"),
+                        "retry" => lang.pick("等待重试", "Retry pending"),
+                        _ => lang.pick("排队中", "Queued"),
+                    };
+                    ui.label(format!(
+                        "{state}   {}   {}/{}   {} · {}",
+                        text(&row["alias"]),
+                        row["attempt"],
+                        row["maxAttempts"],
+                        text(&row["riskLevel"]),
+                        row["riskScore"]
+                    ));
+                    ui.weak(format!(
+                        "{}   ·   {}",
+                        text(&row["agent"]),
+                        text(&row["requestId"])
+                    ));
+                    ui.monospace(text(&row["command"]));
+                    ui.label(text(&row["purpose"]));
+                    ui.separator();
+                });
+            }
+        });
+        ui.collapsing(lang.pick("熔断状态", "Circuit status"), |ui| {
+            let Some(circuits) = self.ai["circuits"].as_object().filter(|c| !c.is_empty()) else {
+                ui.label(lang.pick(
+                    "没有连续失败的连接",
+                    "No connections with consecutive failures",
+                ));
+                return;
+            };
+            if ui.button(lang.pick("复位全部", "Reset all")).clicked() {
+                action = Some(Admin::AiReset);
+            }
+            for (agent, circuit) in circuits {
+                ui.push_id(agent, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(agent);
+                        if circuit["openedAt"].is_number() {
+                            ui.label(lang.pick("已熔断，回退人工", "Paused. Manual review."));
+                        }
+                        ui.label(format!(
+                            "{}/{}",
+                            circuit["failures"], self.ai["failureThreshold"]
+                        ));
+                        if ui.button(lang.pick("复位", "Reset")).clicked() {
+                            action = Some(Admin::AiResetAgent {
+                                agent: agent.clone(),
+                            });
+                        }
+                    });
+                    ui.label(text(&circuit["lastError"]));
+                });
+            }
+        });
+        if let Some(action) = action {
+            let edited = matches!(action, Admin::AiAgent { .. });
+            self.ai = request(action)?;
+            if edited {
+                self.agent_draft = Value::Null;
+            }
+        }
         Ok(())
     }
     pub(super) fn policy(&mut self, ui: &mut egui::Ui, root: &str, lang: Language) -> Result<()> {
@@ -1021,6 +1220,11 @@ impl Console {
                         }
                     });
                 }
+                let summary = if self.kind == "ai" {
+                    ai_summary(row, lang)
+                } else {
+                    summary
+                };
                 ui.collapsing(summary, |ui| show(ui, row));
             });
         }
@@ -1030,6 +1234,43 @@ impl Console {
         }
         Ok(())
     }
+}
+fn ai_summary(row: &Value, lang: Language) -> String {
+    let detail = &row["detail"];
+    let at = row["at"]
+        .as_i64()
+        .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+        .map(|ts| {
+            ts.with_timezone(&chrono::Local)
+                .format("%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_default();
+    let event = match text(&row["event"]) {
+        "ai_started" => lang.pick("开始审核", "Started"),
+        "ai_decision" => lang.pick("模型决策", "Decision"),
+        "ai_applied" => lang.pick("已执行决策", "Applied"),
+        "ai_skipped" => lang.pick("跳过", "Skipped"),
+        "ai_error" => lang.pick("审核失败", "Review failed"),
+        "ai_apply_error" => lang.pick("应用失败", "Apply failed"),
+        "ai_test" => lang.pick("接口测试", "API test"),
+        "ai_reset" => lang.pick("熔断复位", "Circuit reset"),
+        "ai_agent_settings" => lang.pick("连接设置", "Agent settings"),
+        e => e,
+    };
+    let mut parts = vec![at, event.to_owned()];
+    if let Some(attempt) = detail["attempt"].as_u64() {
+        parts.push(format!("#{attempt}"));
+    }
+    if let Some(ms) = detail["elapsedMs"].as_u64() {
+        parts.push(format!("{ms} ms"));
+    }
+    for field in ["decision", "errorCode", "status", "command", "reason"] {
+        if let Some(value) = detail[field].as_str().filter(|s| !s.is_empty()) {
+            parts.push(short(value));
+        }
+    }
+    parts.join("   ")
 }
 fn chart(ui: &mut egui::Ui, data: &Value, lang: Language) {
     if let Some(entries) = data.as_object() {
@@ -1081,6 +1322,7 @@ mod tests {
         config.seed("risk").unwrap();
         let mut console = Console {
             ai_draft: json!(config.ai),
+            ai_refresh: Some(Instant::now()),
             edit_ai: true,
             config: json!(config),
             kind: "commands".into(),

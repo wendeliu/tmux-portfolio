@@ -65,12 +65,18 @@ impl Core {
             .await
             .is_ok_and(|status| status.code() == Some(1));
     }
-    fn apply_policy(&mut self, config: Config) -> Result<Value> {
+    fn save_policy(&mut self, config: Config, key: Option<String>) -> Result<Value> {
         let policy = Policy::new(config)?;
-        self.db.configure(&policy.config, &self.settings)?;
+        let key = self.model_key_for(&policy.config.ai, key)?;
+        self.db.configure(&policy.config, &self.settings, &key)?;
+        self.settings.model_api_key = key;
         self.policy = policy;
-        self.ai = Default::default();
         self.delegated.clear();
+        self.discard_reviews()?;
+        Ok(json!({"status":"saved"}))
+    }
+    fn apply_policy(&mut self, config: Config) -> Result<Value> {
+        let saved = self.save_policy(config, None)?;
         for (id, r) in &mut self.requests {
             if r.pending() || self.transfers.active(id) {
                 r.outcome = json!({"status":"policy_changed"});
@@ -86,11 +92,24 @@ impl Core {
                 self.revoke(&id)?;
             }
         }
-        Ok(json!({"status":"saved"}))
+        Ok(saved)
     }
     pub(super) async fn management(&mut self, action: Admin) -> Result<Value> {
         match action {
-            Admin::AiTest | Admin::AiReset | Admin::AiStatus => self.ai_admin(action),
+            Admin::AiTest
+            | Admin::AiTestDraft { .. }
+            | Admin::AiReset
+            | Admin::AiAgent { .. }
+            | Admin::AiResetAgent { .. }
+            | Admin::AiStatus => self.ai_admin(action),
+            Admin::AiConfigure {
+                config,
+                model_api_key,
+            } => {
+                let mut policy = self.policy.config.clone();
+                policy.ai = *config;
+                self.save_policy(policy, model_api_key)
+            }
             Admin::Appearance { theme, language } => {
                 self.settings
                     .update_appearance(&self.policy.config, theme, language)?;

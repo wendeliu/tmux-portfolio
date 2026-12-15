@@ -1,3 +1,4 @@
+mod credential;
 use crate::{
     policy::{Config, Policy},
     storage::Store,
@@ -48,6 +49,12 @@ struct Document {
     #[serde(default = "default_port")]
     port: u16,
     policy: Config,
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        rename = "modelApiKeyEncrypted"
+    )]
+    encrypted_key: String,
 }
 fn default_port() -> u16 {
     17300
@@ -57,6 +64,10 @@ pub struct Settings {
     pub path: PathBuf,
     pub appearance: Appearance,
     pub port: u16,
+    pub model_api_key: String,
+    key_path: PathBuf,
+    env_key: Option<(String, String)>,
+    pub env_model: String,
 }
 
 fn legacy<T: DeserializeOwned + Default>(path: PathBuf) -> T {
@@ -130,6 +141,7 @@ impl Settings {
                 },
                 port: default_port(),
                 policy: db.config()?,
+                encrypted_key: String::new(),
             },
             Err(e) => {
                 return Err(e).with_context(|| format!("cannot open settings {}", path.display()))
@@ -140,17 +152,49 @@ impl Settings {
             "port must be in 1..=65535 in {}",
             path.display()
         );
+        let key_path = data.join("ai-review.key");
+        let model_api_key = credential::open(&key_path, &doc.policy.ai.api_url, &doc.encrypted_key)
+            .with_context(|| format!("Cannot decrypt the model key. Restore {} and the original API URL, or remove modelApiKeyEncrypted from {} and enter the key again.",key_path.display(),path.display()))?;
+        crate::reviewer::validate_key(&model_api_key)?;
         let policy = Policy::new(doc.policy)
             .with_context(|| format!("invalid policy in {}", path.display()))?;
         let settings = Self {
             path,
             appearance: doc.appearance,
             port: doc.port,
+            model_api_key,
+            key_path,
+            env_key: None,
+            env_model: String::new(),
         };
         if !existing {
-            settings.write(&policy.config, settings.appearance, settings.port, true)?;
+            settings.write(
+                &policy.config,
+                settings.appearance,
+                settings.port,
+                &settings.model_api_key,
+                true,
+            )?;
         }
         Ok((settings, policy))
+    }
+
+    pub fn set_env_key(&mut self, endpoint: &str, key: String) -> Result<()> {
+        if !key.is_empty() {
+            crate::reviewer::validate_key(&key)?;
+            self.env_key = Some((endpoint.trim().to_owned(), key));
+        }
+        Ok(())
+    }
+
+    pub fn effective_key<'a>(&'a self, endpoint: &str, saved: &'a str) -> &'a str {
+        if !saved.is_empty() {
+            return saved;
+        }
+        self.env_key
+            .as_ref()
+            .filter(|(url, _)| url == endpoint.trim())
+            .map_or("", |(_, key)| key.as_str())
     }
 
     fn write(
@@ -158,6 +202,7 @@ impl Settings {
         config: &Config,
         appearance: Appearance,
         port: u16,
+        model_api_key: &str,
         create: bool,
     ) -> Result<()> {
         let save = || -> Result<()> {
@@ -171,6 +216,11 @@ impl Settings {
                     appearance,
                     port,
                     policy: config.clone(),
+                    encrypted_key: credential::seal(
+                        &self.key_path,
+                        &config.ai.api_url,
+                        model_api_key,
+                    )?,
                 },
             )?;
             writeln!(file)?;
@@ -185,13 +235,13 @@ impl Settings {
         save().with_context(|| format!("cannot save settings to {}", self.path.display()))
     }
 
-    pub fn save_policy(&self, policy: &Config) -> Result<()> {
-        self.write(policy, self.appearance, self.port, false)
+    pub fn save_policy(&self, policy: &Config, key: &str) -> Result<()> {
+        self.write(policy, self.appearance, self.port, key, false)
     }
 
     pub fn save_port(&mut self, policy: &Config, port: u16) -> Result<()> {
         if port != 0 && port != self.port {
-            self.write(policy, self.appearance, port, false)?;
+            self.write(policy, self.appearance, port, &self.model_api_key, false)?;
             self.port = port;
         }
         Ok(())
@@ -207,7 +257,7 @@ impl Settings {
             theme: theme.unwrap_or(self.appearance.theme),
             language: language.unwrap_or(self.appearance.language),
         };
-        self.write(policy, next, self.port, false)?;
+        self.write(policy, next, self.port, &self.model_api_key, false)?;
         self.appearance = next;
         Ok(())
     }
@@ -258,6 +308,37 @@ mod tests {
         assert_eq!(restored.port, 17777);
         assert_eq!(policy.config.ai.model, "migration");
         assert_eq!(policy.config.max_sessions, 15);
+        Ok(())
+    }
+
+    #[test]
+    fn model_key_is_private_and_bound_to_the_endpoint() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let dir = home.path();
+        let path = dir.join(FILE);
+        let db = Store::open(Path::new(":memory:"))?;
+        let (mut settings, policy) = Settings::open(path.clone(), dir, &db)?;
+        let url = &policy.config.ai.api_url;
+        settings.set_env_key(url, "env-example".into())?;
+        assert_eq!(settings.effective_key(url, ""), "env-example");
+        assert_eq!(settings.effective_key("https://example.org", ""), "");
+        assert_eq!(
+            settings.effective_key(url, "saved-example"),
+            "saved-example"
+        );
+        settings.save_policy(&policy.config, "saved-example")?;
+        let raw = fs::read_to_string(&path)?;
+        assert!(!raw.contains("saved-example") && !raw.contains("env-example"));
+        assert_eq!(
+            fs::metadata(dir.join("ai-review.key"))?.mode() & 0o777,
+            0o600
+        );
+        let (restored, _) = Settings::open(path.clone(), dir, &db)?;
+        assert_eq!(restored.model_api_key, "saved-example");
+        fs::write(&path, raw.replace(url, "https://example.org"))?;
+        assert!(Settings::open(path.clone(), dir, &db).is_err());
+        settings.save_policy(&policy.config, "")?;
+        assert!(!fs::read_to_string(path)?.contains("modelApiKeyEncrypted"));
         Ok(())
     }
 

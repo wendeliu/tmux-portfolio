@@ -77,6 +77,8 @@ struct Agent {
     since: u64,
     lease: Weak<()>,
     disabled: bool,
+    ai_enabled: bool,
+    ai_requirements: String,
 }
 #[derive(Clone)]
 struct Request {
@@ -155,7 +157,25 @@ pub enum Admin {
     },
     AiStatus,
     AiReset,
+    AiAgent {
+        agent: String,
+        enabled: bool,
+        requirements: String,
+    },
+    AiResetAgent {
+        agent: String,
+    },
     AiTest,
+    AiTestDraft {
+        config: Box<crate::reviewer::AiConfig>,
+        #[serde(rename = "modelApiKey")]
+        model_api_key: Option<String>,
+    },
+    AiConfigure {
+        config: Box<crate::reviewer::AiConfig>,
+        #[serde(rename = "modelApiKey")]
+        model_api_key: Option<String>,
+    },
     Reject {
         id: String,
         reason: String,
@@ -254,6 +274,8 @@ impl Core {
             since: now(),
             lease,
             disabled: false,
+            ai_enabled: true,
+            ai_requirements: String::new(),
         });
         self.active(id)
     }

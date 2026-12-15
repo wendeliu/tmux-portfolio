@@ -123,6 +123,7 @@ impl Store {
         &mut self,
         c: &crate::policy::Config,
         settings: &crate::settings::Settings,
+        model_api_key: &str,
     ) -> Result<()> {
         let tx = self.0.transaction()?;
         tx.execute(
@@ -133,7 +134,7 @@ impl Store {
             [json!({"reviewMode":c.review_mode,"rules":c.rules.len(),"templates":c.templates.len(),"redaction":c.redaction.len()}).to_string()])?;
         // Keep the database recovery snapshot and audit in a transaction until
         // the authoritative JSON file has been atomically replaced.
-        settings.save_policy(c)?;
+        settings.save_policy(c, model_api_key)?;
         tx.commit()?;
         Ok(())
     }
@@ -191,6 +192,22 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    pub fn review_context(&self, session: &str, agent: &str, limit: usize) -> Result<Vec<Value>> {
+        let mut stmt = self.0.prepare(
+            "SELECT json_object('command',json_extract(data,'$.command'),'purpose',json_extract(data,'$.purpose'),
+                'status',json_extract(data,'$.status'),'riskLevel',json_extract(data,'$.riskLevel'))
+             FROM commands WHERE terminal=?1 AND agent=?2
+             AND json_extract(data,'$.status') NOT IN ('pending','executing')
+             AND json_extract(data,'$.command') <> ''
+             ORDER BY rowid DESC LIMIT ?3",
+        )?;
+        let mut rows: Vec<Value> = stmt
+            .query_map(params![session, agent, limit], |r| r.get::<_, String>(0))?
+            .map(|row| Ok(serde_json::from_str(&row?)?))
+            .collect::<Result<_>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
     pub fn query(&self, q: &Query) -> Result<Value> {
         let sql=match q.kind.as_str(){
             "commands"=>"SELECT rowid seq,id,agent,terminal,at,data FROM commands",
@@ -212,8 +229,8 @@ impl Store {
         };
         let sql=format!("SELECT data,seq FROM ({sql}) WHERE (?1 IS NULL OR id=?1) AND (?2 IS NULL OR terminal=?2)
             AND (?3 IS NULL OR agent=?3) AND (?4 IS NULL OR instr(lower(data),lower(?4))>0)
-            AND (?5 IS NULL OR json_extract(data,'$.status')=?5 OR json_extract(data,'$.event')=?5)
-            AND (?6 IS NULL OR json_extract(data,'$.riskLevel')=?6) AND (?7 IS NULL OR at>=?7) AND (?8 IS NULL OR at<=?8)
+            AND (?5 IS NULL OR json_extract(data,'$.status')=?5 OR json_extract(data,'$.event')=?5 OR json_extract(data,'$.detail.decision')=?5)
+            AND (?6 IS NULL OR coalesce(json_extract(data,'$.riskLevel'),json_extract(data,'$.detail.riskLevel'))=?6) AND (?7 IS NULL OR at>=?7) AND (?8 IS NULL OR at<=?8)
             AND (?11 IS NULL OR seq {cmp} ?11) AND seq<=?12 ORDER BY seq {order} LIMIT ?9 OFFSET ?10");
         let mut stmt = self.0.prepare(&sql)?;
         let limit = if q.limit == 0 { 100 } else { q.limit.min(1000) };

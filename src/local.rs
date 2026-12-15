@@ -138,6 +138,14 @@ pub fn start(port: Option<u16>, background: bool) -> Result<()> {
     }
     rustix::process::umask(rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO);
     // Before creating any threads. Never pass caller secrets or tmux routing into Bash.
+    let model = env::var("AI_REVIEW_MODEL")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let model_key = env::var("AI_REVIEW_API_KEY")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
     for (key, _) in env::vars_os() {
         if !matches!(
             key.to_str(),
@@ -168,9 +176,9 @@ pub fn start(port: Option<u16>, background: bool) -> Result<()> {
         "install tmux and Bash first (expected tmux at {})",
         managed_tmux_program().display()
     );
-    tokio::runtime::Runtime::new()?.block_on(serve(port))
+    tokio::runtime::Runtime::new()?.block_on(serve(port, model_key, model))
 }
-async fn serve(port: Option<u16>) -> Result<()> {
+async fn serve(port: Option<u16>, model_key: String, model: String) -> Result<()> {
     let dir = data()?;
     let lock = fs::File::options()
         .create(true)
@@ -182,6 +190,8 @@ async fn serve(port: Option<u16>) -> Result<()> {
     let db = crate::storage::Store::open(&dir.join("state.sqlite3"))?;
     let (mut settings, policy) =
         crate::settings::Settings::open(crate::settings::location(&dir)?, &dir, &db)?;
+    settings.env_model = model;
+    settings.set_env_key(&policy.config.ai.api_url, model_key)?;
     let port = port.unwrap_or(settings.port);
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await

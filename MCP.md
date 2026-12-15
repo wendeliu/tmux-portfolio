@@ -17,6 +17,8 @@ shell.open 和重新授权必须由本机用户批准。每次 shell.open 都要
 
 pending 表示等待审批。每隔 1–2 秒查询原 requestId，可用 cancel=true 取消待批申请。shell.exec 和 shell.send 返回 approved 时输入已送入 tmux，审批查询到此结束。denied、cancelled、expired、revoked、taken_over、policy_changed 和 failed 时停止轮询，先核实原因和副作用。不要绕过审批或自动重提被拒的操作。
 
+请求中的 aiReviewState 表示模型审核进度。queued、reviewing、retry 表示等待模型或正在审核，manual 表示交给人工，skipped 表示该次审核已跳过。以请求的 status 为准，继续查询原 requestId。模型审核不需要 Agent 提供密钥，不能代替终端创建、恢复授权或分片传输的人工审批。
+
 ## terminal
 
 shell.exec 将命令文本和回车发送到当前 tmux 窗格。服务不跟踪完成时间、退出码或命令输出。先用 shell.capture 观察当前程序和提示符，再决定是否发送下一条命令，避免把命令输入交互程序。遇到提问时用 shell.send 回答。普通 shell.send 每次最多 4096 字节，输入缓冲到换行再送审。buffered 表示尚未提交。直发前需要 shell.raw 开启并确认审批，使用后关闭。shell.signal 的 SIGINT 和 EOF 可中断输入，SIGTERM 和 SIGHUP 会结束终端。

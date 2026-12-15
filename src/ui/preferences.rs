@@ -186,8 +186,15 @@ impl App {
         });
         chrome::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            if let Err(e) = self.console.ai_settings(ui, lang) {
-                self.message = self.lang.error(&e);
+            match self.console.ai_settings(ui, lang) {
+                Ok(true) => {
+                    self.page = 4;
+                    if let Err(e) = self.console.open_ai_history() {
+                        self.message = self.lang.error(&e);
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => self.message = self.lang.error(&e),
             }
         });
         if let Some(path) = self.state["configPath"].as_str() {

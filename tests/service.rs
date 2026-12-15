@@ -1106,3 +1106,272 @@ fn portable_json_survives_restart_and_is_shared_with_desktop() {
         17
     );
 }
+
+#[test]
+#[ignore]
+fn reviewer_draft_credentials_and_human_precedence() {
+    use std::sync::mpsc;
+    let mut s = Server::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://localhost:{}/review",
+        listener.local_addr().unwrap().port()
+    );
+    let cfg =
+        json!({"enabled":true,"apiUrl":url,"requestFormat":"anthropic-messages","model":"demo"});
+    let key = "fake-model-key";
+    let (observed_tx, observed_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    let mock = std::thread::spawn(move || {
+        for i in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line.to_ascii_lowercase());
+            }
+            assert!(headers.contains("anthropic-version: 2023-06-01"));
+            assert!(headers.contains(&format!("x-api-key: {key}")));
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let input: Value =
+                serde_json::from_str(request["messages"][0]["content"].as_str().unwrap()).unwrap();
+            if i == 0 {
+                assert_eq!(input["command"], "echo ai-review-connectivity-test");
+            } else {
+                assert!(request["system"]
+                    .as_str()
+                    .unwrap()
+                    .contains("specific review instructions"));
+                assert!(input["command"].as_str().unwrap().contains("«HOST»"));
+                assert!(!input.to_string().contains("private.demo.invalid"));
+                observed_tx.send(()).unwrap();
+                finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            let body = if i == 0 {
+                json!({"content":[{"text":"No JSON decision"}]})
+            } else {
+                json!({"content":[{"text":"{\"decision\":\"approve\"}"}]})
+            }
+            .to_string();
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        }
+    });
+    let test = s.admin(json!({"action":"aiTestDraft","config":cfg,"modelApiKey":key}));
+    assert_eq!(test["result"]["lastTest"]["status"], "testing", "{test}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let test = loop {
+        let last = s.admin(json!({"action":"aiStatus"}))["result"]["lastTest"].clone();
+        if last["status"] != "testing" {
+            break last;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        sleep(Duration::from_millis(50));
+    };
+    assert_eq!(test["httpStatus"], 200);
+    assert_eq!(test["ok"], true);
+    assert_eq!(test["decisionParsed"], false);
+    assert_eq!(
+        s.admin(json!({"action":"config"}))["result"]["ai"]["enabled"],
+        false
+    );
+    s.admin(json!({"action":"configure","config":{"redaction":[{"keyword":"private.demo.invalid","label":"HOST"}]}}));
+    let save = s.admin(json!({"action":"aiConfigure","config":cfg,"modelApiKey":key}));
+    assert_eq!(save["result"]["status"], "saved", "{save}");
+    s.restart();
+    assert_eq!(
+        s.admin(json!({"action":"aiStatus"}))["result"]["credentialConfigured"],
+        true
+    );
+    assert!(!s
+        .admin(json!({"action":"config"}))
+        .to_string()
+        .contains(key));
+    let mut changed = cfg.clone();
+    changed["apiUrl"] = json!("https://example.invalid/other");
+    let result = s.admin(json!({"action":"aiTestDraft","config":changed}));
+    assert!(result["error"]
+        .as_str()
+        .unwrap()
+        .contains("AI_ENDPOINT_KEY"));
+    let a = Agent::new(&s);
+    let terminal = a.open_in_test_dir(&mut s, json!({"purpose":"test"}));
+    let agent = s.admin(json!({"action":"aiStatus"}))["result"]["agents"][0]["id"].clone();
+    let off = s.admin(json!({"action":"aiAgent","agent":agent,"enabled":false,"requirements":""}));
+    assert_eq!(off["result"]["agents"][0]["enabled"], false, "{off}");
+    let manual = a.call(
+        "shell.exec",
+        json!({"sessionId":terminal["sessionId"],"command":"echo manual","purpose":"disabled"}),
+    );
+    assert_eq!(manual["aiReviewState"], "manual", "{manual}");
+    s.decide(&manual["requestId"], false);
+    let on = s.admin(json!({"action":"aiAgent","agent":agent,"enabled":true,"requirements":"specific review instructions"}));
+    assert_eq!(on["result"]["agents"][0]["enabled"], true);
+    let request = a.call(
+        "shell.exec",
+        json!({"sessionId":terminal["sessionId"],
+        "command":"echo private.demo.invalid","purpose":"Test masking a hostname"}),
+    );
+    observed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let status = s.admin(json!({"action":"aiStatus"}));
+    assert_eq!(status["result"]["queue"][0]["state"], "reviewing");
+    assert!(status.to_string().contains("«HOST»"));
+    assert!(!status.to_string().contains(key));
+    s.decide(&request["requestId"], false);
+    finish_tx.send(()).unwrap();
+    mock.join().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let result = a.status(&request["requestId"]);
+        assert_eq!(result["status"], "denied");
+        if result["aiReviewState"] == "skipped" {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{result}");
+        sleep(Duration::from_millis(50));
+    }
+    let history = s.admin(json!({"action":"query","query":{"kind":"ai"}}));
+    assert!(history.to_string().contains("ai_skipped"));
+    assert!(history.to_string().contains("requirementsSource"));
+    assert!(!history.to_string().contains("specific review instructions"));
+    assert!(!history.to_string().contains(key));
+    assert!(!history.to_string().contains("private.demo.invalid"));
+}
+
+#[test]
+#[ignore]
+fn reviewer_isolates_same_name_connections_and_cancels_stale_work() {
+    let mut s = Server::new();
+    // Accept the TCP handshake but never return a response.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let cfg = json!({"enabled":true,"apiUrl":format!("http://{}/review",listener.local_addr().unwrap()),
+        "retryCount":0,"failureThreshold":1,"timeoutSec":1});
+    let configure = json!({"action":"aiConfigure","config":cfg});
+    assert_eq!(s.admin(configure.clone())["result"]["status"], "saved");
+    let a = Agent::new(&s);
+    let first = a.open_in_test_dir(&mut s, json!({"purpose":"first"}));
+    let agent = s.admin(json!({"action":"aiStatus"}))["result"]["agents"][0]["id"].clone();
+    let b = Agent::new(&s);
+    let second = b.open_in_test_dir(&mut s, json!({"purpose":"second"}));
+    let submit = |agent: &Agent, session: &Value, command: &str| {
+        agent.call("shell.exec",
+        json!({"purpose":"verify connection isolation","sessionId":session["sessionId"],"command":command}))
+    };
+    let wait = |agent: &Agent, req: &Value, state: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        loop {
+            let result = agent.status(&req["requestId"]);
+            assert_eq!(result["status"], "pending", "{result}");
+            if result["aiReviewState"] == state {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{result}");
+            sleep(Duration::from_millis(30));
+        }
+    };
+    let pending = submit(&a, &first, "echo timeout");
+    wait(&a, &pending, "manual");
+    let status = s.admin(json!({"action":"aiStatus"}));
+    assert!(status["result"]["circuits"][agent.as_str().unwrap()]["openedAt"].is_number());
+    let other = submit(&b, &second, "echo second");
+    wait(&b, &other, "reviewing");
+    let reset = s.admin(json!({"action":"aiResetAgent","agent":agent}));
+    assert_eq!(reset["result"]["circuitOpen"], false);
+    let queued = submit(&a, &first, "echo queued");
+    assert_eq!(queued["aiReviewState"], "queued");
+    s.admin(json!({"action":"aiAgent","agent":agent,"enabled":false,"requirements":""}));
+    wait(&a, &queued, "manual");
+    assert_eq!(
+        s.admin(json!({"action":"aiStatus"}))["result"]["running"],
+        other["requestId"]
+    );
+    assert_eq!(s.admin(configure)["result"]["status"], "saved");
+    wait(&b, &other, "manual");
+    let history = s.admin(json!({"action":"query","query":{"kind":"ai","status":"ai_error"}}));
+    assert!(history.to_string().contains("AI_TIMEOUT"), "{history}");
+    for req in [pending, other, queued] {
+        assert!(s.decide(&req["requestId"], false)["error"].is_null());
+    }
+}
+
+#[test]
+#[ignore]
+fn reviewer_bearer_auth_refuses_redirect_and_omits_provider_secrets() {
+    let mut s = Server::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut length = 0;
+        let mut bearer = false;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            let header = line.trim().to_ascii_lowercase();
+            bearer |= header == "authorization: bearer mock-credential";
+            if let Some(s) = header.strip_prefix("content-length: ") {
+                length = s.parse().unwrap();
+            }
+        }
+        assert!(bearer);
+        let mut bytes = vec![0; length];
+        reader.read_exact(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(!body.to_string().contains("mock-credential"));
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][1]["role"], "user");
+        write!(stream,"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{addr}/other\r\nContent-Length: 13\r\nConnection: close\r\n\r\nprovider-body").unwrap();
+    });
+    let test = s.admin(
+        json!({"action":"aiTestDraft","modelApiKey":"mock-credential",
+        "config":{"apiUrl":format!("http://{addr}/review?private=query-secret"),"timeoutSec":2}}),
+    );
+    let attempt = &test["result"]["lastTest"]["attemptId"];
+    assert!(attempt.is_string(), "{test}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = s.admin(json!({"action":"aiStatus"}));
+        let result = &status["result"]["lastTest"];
+        if result["status"] != "testing" {
+            assert_eq!(result["httpStatus"], 307, "{result}");
+            assert_eq!(result["errorCode"], "AI_HTTP");
+            assert_eq!(&result["attemptId"], attempt);
+            let history = s.admin(json!({"action":"query","query":{"kind":"ai"}}));
+            let output = format!("{test} {status} {history}");
+            for value in ["mock-credential", "query-secret", "provider-body"] {
+                assert!(!output.contains(value));
+            }
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        sleep(Duration::from_millis(50));
+    }
+    mock.join().unwrap();
+}
