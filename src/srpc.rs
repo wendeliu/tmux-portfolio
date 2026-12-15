@@ -1,0 +1,483 @@
+//! Desktop-only SSH handoff. Never register this with Core, Admin or MCP.
+//! The only data path is the anonymous pipe-pane socket between tmux and
+//! the one program the operator started. The controller never reads payloads.
+use anyhow::{ensure, Context, Result};
+use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, OFlags, SealFlags};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        io::AsRawFd,
+    },
+    path::Path,
+    process::Stdio,
+    time::Duration,
+};
+use tempfile::TempDir;
+use tmux_mcp_rs::tmux::managed_tmux_program;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdout, Command},
+    sync::{oneshot, watch},
+    time::{sleep, timeout},
+};
+
+const FLAG: &str = "--tmux-portfolio-srpc-v1";
+const LIMIT: u64 = 256 * 1024 * 1024;
+
+struct Program {
+    image: File,
+    digest: String,
+}
+
+impl Program {
+    fn load(path: &Path) -> Result<Self> {
+        ensure!(path.is_absolute(), "absolute path required");
+        let file = File::options()
+            .read(true)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+            .open(path)?;
+        let m = file.metadata()?;
+        ensure!(
+            m.is_file()
+                && m.len() <= LIMIT
+                && m.mode() & 0o111 != 0
+                && m.mode() & 0o6022 == 0
+                && [0, rustix::process::geteuid().as_raw()].contains(&m.uid()),
+            "invalid executable permissions"
+        );
+        // Hash and execute the same immutable bytes, even if the source is
+        // overwritten or replaced while the operator logs in.
+        let mut image = File::from(memfd_create(
+            "portfolio-srpc",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )?);
+        let mut input = file.take(LIMIT + 1);
+        let mut hash = Sha256::new();
+        let mut buf = vec![0; 65536];
+        let mut offset = 0;
+        let mut opt_in = false;
+        let mut total = 0;
+        loop {
+            let n = input.read(&mut buf[offset..])?;
+            if n == 0 {
+                break;
+            }
+            let chunk = &buf[offset..offset + n];
+            if total == 0 {
+                ensure!(chunk.starts_with(b"\x7fELF"), "native ELF required");
+            }
+            image.write_all(chunk)?;
+            hash.update(chunk);
+            total += n as u64;
+            let size = offset + n;
+            if !opt_in {
+                opt_in = buf[..size]
+                    .windows(FLAG.len())
+                    .any(|v| v == FLAG.as_bytes());
+            }
+            offset = size.min(FLAG.len() - 1);
+            buf.copy_within(size - offset..size, 0);
+        }
+        // The marker is a compatibility check. Trust comes from human
+        // verification of the digest, never from a program name or marker.
+        ensure!(total == m.len() && opt_in, "not an S-RPC executable");
+        fcntl_add_seals(
+            &image,
+            SealFlags::WRITE | SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL,
+        )?;
+        Ok(Self {
+            image,
+            digest: format!("{:x}", hash.finalize()),
+        })
+    }
+}
+
+struct Terminal {
+    dir: TempDir,
+    client: Child,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+impl Terminal {
+    async fn start() -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .prefix("portfolio-")
+            .tempdir_in("/tmp")?;
+        let mut cmd = Command::new(managed_tmux_program());
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("SHELL", "/bin/bash")
+            .env("HISTFILE", "/dev/null");
+        for name in [
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "LANG",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "SSH_AUTH_SOCK",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        cmd.current_dir(std::env::var_os("HOME").context("missing HOME")?);
+        // Retain one control client for lifecycle only. No other sessions
+        // share this server. Losing the GUI also terminates the login.
+        let mut client = cmd
+            .args(["-f", "/dev/null", "-S"])
+            .arg(dir.path().join("tmux"))
+            .args([
+                "-C",
+                "new-session",
+                "-s",
+                "srpc",
+                "-f",
+                "ignore-size,no-output",
+                "-x",
+                "120",
+                "-y",
+                "40",
+                "/bin/bash",
+                "--noprofile",
+                "--norc",
+                ";",
+                "set",
+                "-s",
+                "exit-unattached",
+                "on",
+                ";",
+                "set",
+                "-g",
+                "update-environment",
+                "",
+                ";",
+                "set",
+                "-s",
+                "set-clipboard",
+                "off",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let lines = BufReader::new(client.stdout.take().unwrap()).lines();
+        let mut terminal = Self { dir, client, lines };
+        while !terminal.line().await?.starts_with("%session-changed ") {}
+        Ok(terminal)
+    }
+
+    async fn line(&mut self) -> Result<String> {
+        let line = self.lines.next_line().await?.context("terminal closed")?;
+        ensure!(
+            !line.starts_with("%error ") && !line.starts_with("%exit"),
+            "tmux command failed"
+        );
+        Ok(line)
+    }
+
+    // Only fixed control commands and numeric descriptors may enter here.
+    async fn command(&mut self, command: &str) -> Result<String> {
+        timeout(Duration::from_secs(3), async {
+            let input = self.client.stdin.as_mut().context("terminal closed")?;
+            input.write_all(command.as_bytes()).await?;
+            input.write_all(b"\n").await?;
+            while !self.line().await?.starts_with("%begin ") {}
+            let mut result = String::new();
+            loop {
+                let line = self.line().await?;
+                if line.starts_with("%end ") {
+                    return Ok(result);
+                }
+                ensure!(result.len() + line.len() < 4096, "unexpected tmux response");
+                result.push_str(&line);
+            }
+        })
+        .await?
+    }
+
+    async fn state(&mut self) -> Result<String> {
+        self.command("display-message -p '#{server_sessions}:#{session_windows}:#{window_panes}:#{pane_id}:#{session_attached}:#{pane_pipe}'").await
+    }
+
+    async fn login(&self) -> Result<()> {
+        let path = self.dir.path().join("tmux");
+        let (launcher, _) = crate::terminal_window(
+            "S-RPC",
+            &[
+                "-N",
+                "-S",
+                path.to_str().unwrap(),
+                "attach-session",
+                "-t",
+                "srpc",
+            ],
+        )?;
+        let result = Command::from(launcher)
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        ensure!(result.status.success(), "terminal launch failed");
+        Ok(())
+    }
+
+    fn seal_login(&self) -> Result<()> {
+        std::fs::remove_file(self.dir.path().join("tmux"))?;
+        std::fs::remove_dir(self.dir.path())?;
+        Ok(())
+    }
+
+    async fn handoff(&mut self, program: &Program) -> Result<()> {
+        ensure!(!self.dir.path().exists(), "login is not sealed");
+        ensure!(self.state().await? == IDLE, "terminal changed");
+        self.command("clear-history -t %0").await?;
+        // Neither the user-supplied filename nor any shell arguments from
+        // a remote caller are interpolated into this command.
+        self.command(&format!(
+            "pipe-pane -IO -t %0 'exec /usr/bin/env -u TMUX -u TMUX_PANE -u SSH_AUTH_SOCK /proc/{}/fd/{} {FLAG}'",
+            std::process::id(),
+            program.image.as_raw_fd()
+        ))
+        .await?;
+        Ok(())
+    }
+    async fn run(
+        &mut self,
+        program: &Program,
+        status: &watch::Sender<(Stage, String)>,
+        grant: oneshot::Receiver<()>,
+    ) -> Result<()> {
+        let update = |stage| {
+            status.send_replace((stage, program.digest.clone()));
+        };
+        timeout(Duration::from_secs(10), async {
+            self.login().await?;
+            while self.state().await? != ATTACHED {
+                sleep(Duration::from_millis(50)).await;
+            }
+            self.seal_login()
+        })
+        .await??;
+        update(Stage::Login);
+        while self.state().await? == ATTACHED {
+            sleep(Duration::from_millis(300)).await;
+        }
+        ensure!(self.state().await? == IDLE, "unexpected client or pane");
+        update(Stage::Ready);
+        grant.await?;
+        self.handoff(program).await?;
+        update(Stage::Running);
+        while self.state().await? == PIPED {
+            sleep(Duration::from_millis(500)).await;
+        }
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) {
+        // Also close a still-attached login window when the operator cancels.
+        if let Some(input) = self.client.stdin.as_mut() {
+            let _ = input.write_all(b"kill-server\n").await;
+        }
+        let _ = timeout(Duration::from_secs(1), self.client.wait()).await;
+    }
+}
+
+// One server, session, window and original pane. The no-output controller
+// counts as one attached client even when no human is present.
+const ATTACHED: &str = "1:1:1:%0:2:0";
+const IDLE: &str = "1:1:1:%0:1:0";
+const PIPED: &str = "1:1:1:%0:1:1";
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stage {
+    Checking,
+    Login,
+    Ready,
+    Running,
+    Ended,
+    Invalid,
+    Failed,
+}
+
+pub struct Connection {
+    pub status: watch::Receiver<(Stage, String)>,
+    grant: Option<oneshot::Sender<()>>,
+    cancel: Option<oneshot::Sender<()>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Connection {
+    pub fn start(path: String) -> Self {
+        let (tx, status) = watch::channel((Stage::Checking, String::new()));
+        let (grant, rx) = oneshot::channel();
+        let (cancel, stop) = oneshot::channel();
+        let worker = std::thread::spawn(move || {
+            let Ok(program) = Program::load(Path::new(&path)) else {
+                tx.send_replace((Stage::Invalid, String::new()));
+                return;
+            };
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(anyhow::Error::from)
+                .and_then(|runtime| {
+                    runtime.block_on(async {
+                        let mut term = timeout(Duration::from_secs(5), Terminal::start()).await??;
+                        let result = tokio::select! {
+                            biased;
+                            _ = stop => Ok(()),
+                            result = term.run(&program, &tx, rx) => result,
+                        };
+                        term.shutdown().await;
+                        result
+                    })
+                });
+            tx.send_replace((
+                if result.is_ok() {
+                    Stage::Ended
+                } else {
+                    Stage::Failed
+                },
+                program.digest,
+            ));
+        });
+        Self {
+            status,
+            grant: Some(grant),
+            cancel: Some(cancel),
+            worker: Some(worker),
+        }
+    }
+    pub fn approve(&mut self) {
+        if self.status.borrow().0 == Stage::Ready {
+            if let Some(grant) = self.grant.take() {
+                let _ = grant.send(());
+            }
+        }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.cancel.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn rejects_scripts_links_permissions_and_missing_opt_in() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("program");
+        let mode = |bits| fs::set_permissions(&path, fs::Permissions::from_mode(bits));
+        fs::write(&path, format!("#!/bin/sh\n# {FLAG}"))?;
+        mode(0o700)?;
+        assert!(Program::load(&path).is_err());
+        fs::write(&path, b"\x7fELF")?;
+        assert!(Program::load(&path).is_err());
+        fs::write(&path, format!("\x7fELF{FLAG}"))?;
+        for bits in [0o600, 0o777, 0o4755] {
+            mode(bits)?;
+            assert!(Program::load(&path).is_err());
+        }
+        mode(0o700)?;
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link)?;
+        assert!(Program::load(&link).is_err());
+        let mut p = Program::load(&path)?;
+        assert!(p.image.write_all(b"x").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires tmux and Unix sockets"]
+    async fn exclusive_handoff_and_binary_echo() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("program with spaces");
+        let done = dir.path().join("complete");
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/srpc_echo.rs");
+        let source = format!(
+            r#"
+            #[path={example:?}] mod probe;
+            fn main() {{
+                probe::main().unwrap();
+                std::fs::write({done:?}, b"done").unwrap();
+            }}
+        "#
+        );
+        fs::write(dir.path().join("probe.rs"), source)?;
+        let rustc = Path::new(env!("CARGO")).with_file_name("rustc");
+        assert!(Command::new(rustc)
+            .args(["--edition=2021", "-O", "probe.rs", "-o"])
+            .arg(&path)
+            .current_dir(dir.path())
+            .status()
+            .await?
+            .success());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        let p = Program::load(&path)?;
+        fs::write(&path, b"replaced")?;
+        let mut term = timeout(Duration::from_secs(5), Terminal::start()).await??;
+        let socket = term.dir.path().join("tmux");
+        assert_eq!(term.state().await?, "1:1:1:%0:1:0");
+        let mut other = Command::new(managed_tmux_program())
+            .arg("-S")
+            .arg(&socket)
+            .args(["-C", "attach", "-t", "srpc"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        timeout(Duration::from_secs(3), async {
+            while term.state().await? != "1:1:1:%0:2:0" {
+                sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        term.seal_login()?;
+        assert!(term.handoff(&p).await.is_err());
+        other.kill().await?;
+        term.command(
+            "send-keys -t %0 'stty raw -echo && read x && echo SRPC-READY && exec /bin/cat' Enter",
+        )
+        .await?;
+        timeout(Duration::from_secs(3), async {
+            while term.state().await? != IDLE {
+                sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        sleep(Duration::from_millis(150)).await;
+        term.handoff(&p).await?;
+        assert!(!socket.exists());
+        timeout(Duration::from_secs(15), async {
+            while term.state().await? == "1:1:1:%0:1:1" {
+                sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        assert_eq!(fs::read(done)?, b"done");
+        term.shutdown().await;
+        assert!(term.client.try_wait()?.is_some());
+        Ok(())
+    }
+}

@@ -12,6 +12,8 @@ mod chrome;
 mod console;
 mod installer;
 mod preferences;
+#[cfg(target_os = "linux")]
+mod srpc;
 mod theme;
 use crate::{connect, core::Admin, directory, request};
 use anyhow::Result;
@@ -84,6 +86,8 @@ pub fn run() -> Result<()> {
                 page: 0,
                 console: Default::default(),
                 installer: Default::default(),
+                #[cfg(target_os = "linux")]
+                srpc: Default::default(),
                 confirm: None,
             }))
         }),
@@ -100,6 +104,8 @@ struct App {
     page: usize,
     console: console::Console,
     installer: installer::Installer,
+    #[cfg(target_os = "linux")]
+    srpc: srpc::Panel,
     tx: mpsc::Sender<String>,
     rx: mpsc::Receiver<String>,
     confirm: Option<String>,

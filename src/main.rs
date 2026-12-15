@@ -8,6 +8,8 @@ mod policy;
 mod reviewer;
 mod settings;
 mod skill;
+#[cfg(target_os = "linux")]
+mod srpc;
 mod storage;
 
 const NAME: &str = "tmux portfolio";

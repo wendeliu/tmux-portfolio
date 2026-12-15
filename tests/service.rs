@@ -274,6 +274,35 @@ fn workspace_required_before_approval_and_reuse() {
 
 #[test]
 #[ignore]
+fn trusted_transport_is_not_an_agent_capability() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let (_, tools) = a.http(
+        "POST",
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}),
+        "",
+    );
+    for surface in [tools["result"].clone(), a.call("relay.help", json!({}))] {
+        let info = surface.to_string().to_ascii_lowercase();
+        assert!(!info.contains("srpc") && !info.contains("s-rpc"));
+    }
+    for tool in ["srpc.open", "srpc.send", "srpc.recv", "srpc.approve"] {
+        assert!(a.call(tool, json!({}))["error"].is_string());
+        assert!(s.admin(json!({"action":tool}))["error"].is_string());
+    }
+    for field in ["trusted", "srpc", "skipRedaction"] {
+        let response = a.call(
+            "shell.open",
+            json!({"purpose":"test","workspace":s.dir.path(),(field):true}),
+        );
+        assert!(response["error"].is_string());
+    }
+    assert_eq!(s.status()["pending"], json!([]));
+    assert_eq!(s.status()["sessions"], json!([]));
+}
+
+#[test]
+#[ignore]
 fn approval_ownership_lifecycle() {
     let mut s = Server::new();
     let a = Agent::new(&s);

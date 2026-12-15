@@ -197,6 +197,8 @@ impl App {
                 Err(e) => self.message = self.lang.error(&e),
             }
         });
+        #[cfg(target_os = "linux")]
+        self.trusted_program(ui);
         if let Some(path) = self.state["configPath"].as_str() {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(p.muted, lang.pick("配置文件", "Settings file"));
