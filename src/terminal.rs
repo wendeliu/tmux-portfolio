@@ -15,7 +15,7 @@ use tmux_mcp_rs::{
     tmux::{execute_managed_tmux_with_socket, managed_tmux_program},
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     task::JoinHandle,
 };
@@ -81,6 +81,47 @@ impl Record {
             .await
             .context("TMUX_FAILED")
     }
+    // Only wait for tmux to accept the input. Never wait for a shell prompt or command result.
+    pub async fn send_command(&self, command: &str) -> Result<()> {
+        self.check_socket()?;
+        let pane = &self.info.pane_id;
+        let buffer = crate::core::uid();
+        let send = async {
+            // Pipe literal input so command text stays out of argv and the filesystem.
+            // Bracketed paste preserves multiline scripts and tabs in interactive Bash.
+            let mut child = Command::new(managed_tmux_program())
+                .args(["-N", "-S", &self.info.socket])
+                .args(["load-buffer", "-b", &buffer, "-", ";"])
+                .args([
+                    "paste-buffer",
+                    "-d",
+                    "-p",
+                    "-r",
+                    "-b",
+                    &buffer,
+                    "-t",
+                    pane,
+                    ";",
+                ])
+                .args(["send-keys", "-t", pane, "Enter"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()?;
+            let mut input = child.stdin.take().context("TMUX_FAILED")?;
+            input
+                .write_all(command.trim_end_matches('\n').as_bytes())
+                .await?;
+            drop(input);
+            ensure!(child.wait().await?.success(), "TMUX_FAILED");
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::time::timeout(Duration::from_secs(3), send)
+            .await
+            .context("TMUX_FAILED")?
+            .context("TMUX_FAILED")
+    }
     pub async fn verify(&self) -> Result<()> {
         let i = &self.info;
         let actual = self
@@ -144,7 +185,6 @@ pub struct Session {
     pub reservations: Vec<Instant>,
     pub clients: Clients,
     pub recovered: bool,
-    pub running: Option<String>,
     pub stream: Option<Stream>,
 }
 impl Session {
@@ -158,7 +198,6 @@ impl Session {
             reservations: vec![],
             clients: Clients::default(),
             recovered,
-            running: None,
             stream: None,
         }
     }
@@ -171,7 +210,7 @@ impl Session {
     pub fn summary(&self) -> Value {
         let i = self.info();
         json!({"sessionId":i.terminal_id,"alias":i.title,"workspace":i.cwd,"raw":self.raw,
-            "exclusive":self.exclusive(),"busy":self.running.is_some()})
+            "exclusive":self.exclusive()})
     }
     pub async fn capture(&self, lines: usize) -> Result<Value> {
         self.record.verify().await?;
@@ -326,22 +365,7 @@ pub fn clean(data: &str) -> String {
         Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07)|[\x00-\x09\x0b-\x1f\x7f]").unwrap()
     });
     let plain = ANSI.replace_all(data, "");
-    let visible = plain
-        .split_inclusive('\n')
-        .filter(|l| {
-            ![
-                "TMUX_MCP_",
-                "__tmux_mcp",
-                "tmux-mcp-",
-                "builtin source ",
-                "wait-for -S",
-                "set-buffer -b",
-            ]
-            .iter()
-            .any(|m| l.contains(m))
-        })
-        .collect::<String>();
-    credentials(&visible)
+    credentials(&plain)
 }
 pub fn credentials(visible: &str) -> String {
     static SECRET: LazyLock<Regex> = LazyLock::new(|| {

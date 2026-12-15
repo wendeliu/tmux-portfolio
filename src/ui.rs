@@ -256,9 +256,6 @@ impl App {
                             lang.pick("人工接管中", "Human control"),
                         );
                     }
-                    if s["busy"] == true {
-                        ui.label(lang.pick("任务运行中", "Running"));
-                    }
                     ui.colored_label(
                         p.muted,
                         ui_format!(
@@ -380,7 +377,7 @@ impl App {
             let root = r["args"]["workspace"]
                 .as_str()
                 .or_else(|| r["workspace"].as_str())
-                .unwrap_or(&self.root)
+                .unwrap_or_default()
                 .to_owned();
             let left = r["deadline"].as_u64().unwrap_or_default().saturating_sub(
                 SystemTime::now()
@@ -512,7 +509,7 @@ impl eframe::App for App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        if matches!(self.page, 0 | 1 | 5) {
+                        if matches!(self.page, 0 | 5) {
                             chrome::card(p).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 self.workspace(ui);

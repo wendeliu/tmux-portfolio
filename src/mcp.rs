@@ -43,12 +43,12 @@ pub fn router(core: Shared, port: u16) -> Router {
 }
 
 const TOOLS:&[(&str,&str,&str)]=&[
-    ("relay.help","Agent manual available before approval. Pass {} for quick start or set exactly one field: topic (approval, terminal, files, errors), tool (e.g. shell.exec), error (e.g. SESSION_BUSY).","topic? tool? error?"),
-    ("shell.open","Request a local Bash terminal. Human approval creates it. Poll relay.status. Absolute workspace or let the operator choose.","purpose workspace? target? alias? reuse? requestId? cols? rows? mode?"),
+    ("relay.help","Agent manual available before approval. Pass {} for quick start or set exactly one field: topic (approval, terminal, files, errors), tool (e.g. shell.exec), error (e.g. SESSION_EXCLUSIVE).","topic? tool? error?"),
+    ("shell.open","Request a Bash terminal with purpose and an absolute workspace path. Reuse only matches this workspace. New terminals require human approval. Poll relay.status.","purpose workspace alias? reuse? requestId? cols? rows? mode?"),
     ("shell.attach","Reconnect an owned terminal by alias or sessionId. Set recover=true with sessionId and purpose to request manual reassignment.","sessionId? alias? recover? purpose?"),
     ("shell.list_sessions","List owned terminals.",""),
     ("shell.close","End an owned terminal and its tasks.","sessionId"),
-    ("shell.exec","Request a reviewed Bash script. Poll relay.status for exitCode and output. timeout in seconds.","sessionId command purpose timeout? requestId? waitMs?"),
+    ("shell.exec","Submit command text and Enter to the terminal after review. Approval confirms input only. Read shell.capture or shell.recv to determine the result.","sessionId command purpose requestId?"),
     ("shell.send","Request reviewed literal input. Include newline to submit a line.","sessionId data purpose requestId?"),
     ("shell.raw","Request raw input mode with on=true and purpose, or leave with on=false.","sessionId on purpose?"),
     ("shell.signal","Request SIGINT or EOF. SIGTERM and SIGHUP end the terminal.","sessionId signal purpose?"),
@@ -75,9 +75,10 @@ fn tools() -> Vec<Tool> {
             let key=field.trim_end_matches('?');
             if key==field{required.push(key)}
             props[key]=match key{
+                "workspace"=>json!({"type":"string","minLength":1,"pattern":"^/","description":"Canonical absolute project directory on the server. Use the actual project path, not . or ~."}),
                 "mode" if name.starts_with("fs.")=>json!({"type":"integer","minimum":0,"maximum":511}),
                 "reuse"|"recursive"|"overwrite"|"cancel"|"recover"|"on"=>json!({"type":"boolean"}),
-                "timeout"|"waitMs"|"limit"|"cols"|"rows"|"maxBytes"|"streams"|"lines"|"size"|"offset"=>json!({"type":"integer","minimum":0}),
+                "waitMs"|"limit"|"cols"|"rows"|"maxBytes"|"streams"|"lines"|"size"|"offset"=>json!({"type":"integer","minimum":0}),
                 _=>json!({"type":"string"}),
             }
         }
@@ -93,6 +94,9 @@ fn validate(tool: &str, v: &Value) -> Result<(), Value> {
     let schema = &t.input_schema;
     let invalid = |field: &str, reason: String| {
         let mut err = lookup("INVALID_ARGUMENTS").unwrap();
+        if tool == "shell.open" && matches!(field, "workspace" | "target") {
+            err["solution"] = json!("shell.open 必须传 workspace，填写服务器上项目目录的规范绝对路径。无法确定时先询问用户。");
+        }
         err["field"] = json!(field);
         err["message"] = json!(reason);
         err["help"] = json!({"name":"relay.help","arguments":{"tool":tool}});
@@ -120,6 +124,20 @@ fn validate(tool: &str, v: &Value) -> Result<(), Value> {
             Some("boolean") if !value.is_boolean() => "布尔值 true 或 false",
             Some("integer") if !value.is_u64() => "非负整数",
             Some("string") if !value.is_string() => "字符串",
+            None if tool == "shell.exec" && matches!(k.as_str(), "timeout" | "waitMs") => {
+                let mut err = invalid(
+                    k,
+                    format!("shell.exec 不支持 {k}，命令批准后直接发送到终端"),
+                );
+                err["solution"]=json!("移除 timeout 和 waitMs。批准后用 shell.capture 或 shell.recv 读取终端并判断结果。");
+                return Err(err);
+            }
+            None if tool == "shell.open" && k == "target" => {
+                return Err(invalid(
+                    "target",
+                    "shell.open 不支持 target，请使用 workspace".into(),
+                ))
+            }
             None => {
                 return Err(invalid(
                     "arguments",
@@ -169,7 +187,7 @@ impl ServerHandler for Handler {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).with_title(crate::NAME))
-            .with_instructions(r#"Call relay.help with {} anytime for the Agent manual, {"tool":"shell.exec"} for examples or {"error":"SESSION_BUSY"} for fixes. Local tmux. Every creation needs operator approval. Commands follow the configured policy. For pending results call relay.status with requestId on this same MCP session. Never resubmit to poll."#)
+            .with_instructions(r#"Call relay.help with {} anytime for the Agent manual, {"tool":"shell.exec"} for examples or {"error":"SESSION_EXCLUSIVE"} for fixes. Local tmux. shell.open requires purpose and workspace (absolute project directory on the server). Ask the user if the project path is unknown. Every creation needs operator approval. Commands follow the configured policy. For pending results call relay.status with requestId on this same MCP session. After approval read shell.capture or shell.recv to determine command results. Never resubmit to poll."#)
     }
     async fn list_tools(
         &self,
@@ -208,22 +226,16 @@ impl ServerHandler for Handler {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(wait);
         while std::time::Instant::now() < until {
             let Ok(ref value) = result else { break };
-            let (tool, params) = match request.name.as_ref() {
-                "shell.exec"
-                    if matches!(
-                        value["status"].as_str(),
-                        Some("pending" | "queued" | "running")
-                    ) =>
-                {
-                    ("relay.status", json!({"requestId":value["requestId"]}))
-                }
-                "shell.recv" if value["output"] == "" && value["truncated"] != true => {
-                    ("shell.recv", args.clone())
-                }
-                _ => break,
-            };
+            if request.name != "shell.recv" || value["output"] != "" || value["truncated"] == true {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            result = self.core.lock().await.call(&self.id, tool, params).await;
+            result = self
+                .core
+                .lock()
+                .await
+                .call(&self.id, "shell.recv", args.clone())
+                .await;
         }
         Ok(match result {
             Ok(v) => CallToolResult::structured(v),

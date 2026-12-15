@@ -4,11 +4,11 @@ use egui::{vec2, Rect, StrokeKind, Ui};
 fn prompt(url: &str, lang: Language) -> String {
     if lang == Language::En {
         return format!(
-            r#"Use the installed tmux-portfolio Skill to connect to the local Streamable HTTP MCP service at {url}. Request a dedicated terminal for this task. First call relay.help and relay.status to check tools and access. Call shell.open exactly once with {{"purpose":"Create a dedicated terminal for this task","reuse":false}}. I will select the workspace during manual approval. Keep the same MCP session and poll relay.status with the returned requestId until I approve. Do not submit duplicate requests. After approval, verify ownership with shell.list_sessions and report the sessionId, alias and workspace. Wait for my instructions before running any commands. If MCP is not configured, tell me which URL to configure. If the request is rejected, expires or fails, stop and explain why."#
+            r#"Use the installed tmux-portfolio Skill to connect to the local Streamable HTTP MCP service at {url}. Request a dedicated terminal for this task. First call relay.help and relay.status to check tools and access. Use the canonical absolute path of the current project on the server as workspace. If unsure, ask me for the path first. Replace <project-path> with that path and call shell.open exactly once with {{"workspace":"<project-path>","purpose":"Create a dedicated terminal for this task","reuse":false}}. Wait for manual approval. Keep the same MCP session and poll relay.status with the returned requestId until I approve. Do not submit duplicate requests. After approval, verify ownership with shell.list_sessions and report the sessionId, alias and workspace. Wait for my instructions before running any commands. If MCP is not configured, tell me which URL to configure. If the request is rejected, expires or fails, stop and explain why."#
         );
     }
     format!(
-        r#"请使用已安装的 tmux-portfolio Skill，连接本机 Streamable HTTP MCP 服务 {url}，为本次工作申请一个新的独立终端。先调用 relay.help 和 relay.status 核对工具与接入状态，再调用一次 shell.open，参数为 {{"purpose":"为本次工作创建独立终端","reuse":false}}。工作区由我审批时选择。保留同一个 MCP 逻辑连接，用返回的 requestId 轮询 relay.status，等待我人工批准，不要重复创建。获批后用 shell.list_sessions 核实归属，告诉我 sessionId、别名和工作区，先不要执行其他命令。若未配置此 MCP 服务，请告知我需要配置的地址。若被拒绝、过期或失败，请停止并说明原因。"#
+        r#"请使用已安装的 tmux-portfolio Skill，连接本机 Streamable HTTP MCP 服务 {url}，为本次工作申请一个新的独立终端。先调用 relay.help 和 relay.status 核对工具与接入状态，将服务器上当前项目目录的规范绝对路径填入 workspace。若无法确定，请先向我询问路径。替换下方的 <项目路径> 后调用一次 shell.open，参数为 {{"workspace":"<项目路径>","purpose":"为本次工作创建独立终端","reuse":false}}。保留同一个 MCP 逻辑连接，用返回的 requestId 轮询 relay.status，等待我人工批准，不要重复创建。获批后用 shell.list_sessions 核实归属，告诉我 sessionId、别名和工作区，先不要执行其他命令。若未配置此 MCP 服务，请告知我需要配置的地址。若被拒绝、过期或失败，请停止并说明原因。"#
     )
 }
 
@@ -261,6 +261,8 @@ mod tests {
                 "tmux-portfolio Skill",
                 "shell.open",
                 r#""reuse":false"#,
+                r#""workspace":"#,
+                lang.pick("规范绝对路径", "canonical absolute path"),
                 "relay.status",
                 lang.pick("人工批准", "manual approval"),
             ] {

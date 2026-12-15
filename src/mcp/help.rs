@@ -6,9 +6,9 @@ const GUIDE: &str = include_str!("../../MCP.md");
 fn example(name: &str) -> Value {
     match name {
         "relay.help" => json!({"topic":"shell.exec"}),
-        "shell.open" => json!({"purpose":"检查项目","alias":"build"}),
+        "shell.open" => json!({"purpose":"检查项目","workspace":"/work/demo","alias":"build"}),
         "shell.attach" => json!({"sessionId":"S","recover":true,"purpose":"继续工作"}),
-        "shell.exec" => json!({"sessionId":"S","purpose":"检查目录","command":"pwd","waitMs":3000}),
+        "shell.exec" => json!({"sessionId":"S","purpose":"检查目录","command":"pwd"}),
         "shell.send" => json!({"sessionId":"S","data":"pwd\n","purpose":"查看当前目录"}),
         "shell.raw" => json!({"sessionId":"S","on":true,"purpose":"操作交互程序"}),
         "shell.signal" => json!({"sessionId":"S","signal":"SIGINT","purpose":"中断当前任务"}),

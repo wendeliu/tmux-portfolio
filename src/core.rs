@@ -14,16 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    io::Write,
     path::Path,
     sync::{Arc, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tempfile::NamedTempFile;
-use tmux_mcp_rs::{
-    commands::CommandTracker, managed_terminals::ManagedTerminalManager,
-    security::ManagedTerminalConfig, tmux::shell_single_quote, types::ShellType,
-};
+use tmux_mcp_rs::{managed_terminals::ManagedTerminalManager, security::ManagedTerminalConfig};
 use uuid::Uuid;
 fn command_text(tool: &str, args: &Value) -> String {
     match tool {
@@ -51,6 +46,20 @@ fn text<'a>(a: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .context("MISSING_ARGUMENT")
+}
+// Check syntax without probing the filesystem on behalf of an unapproved agent.
+fn requested_workspace(args: &Value) -> Result<&str> {
+    let path = args["workspace"].as_str().context("INVALID_WORKSPACE")?;
+    ensure!(
+        Path::new(path).is_absolute()
+            && !path.chars().any(char::is_control)
+            && (path == "/"
+                || path[1..]
+                    .split('/')
+                    .all(|part| !matches!(part, "" | "." | ".."))),
+        "INVALID_WORKSPACE"
+    );
+    Ok(path)
 }
 fn alias(name: &str) -> Result<()> {
     ensure!(
@@ -88,9 +97,6 @@ impl Request {
     fn session(&self) -> &str {
         self.args["sessionId"].as_str().unwrap_or("")
     }
-    fn waiting(&self) -> bool {
-        self.pending() || self.outcome["status"] == "queued"
-    }
     fn result(&self, id: &str) -> Value {
         let mut r = self.outcome.clone();
         crate::diagnostics::explain_status(&mut r);
@@ -113,15 +119,7 @@ impl Request {
         v
     }
 }
-struct Running {
-    command: String,
-    request: String,
-    agent: String,
-    until: Instant,
-    started: Instant,
-    _script: NamedTempFile,
-}
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Admin {
     Status,
@@ -198,11 +196,9 @@ pub struct Core {
     ai: ai::Queue,
     delegated: BTreeMap<(String, String), Instant>,
     manager: Arc<ManagedTerminalManager>,
-    tracker: CommandTracker,
     agents: BTreeMap<String, Agent>,
     sessions: BTreeMap<String, Session>,
     requests: BTreeMap<String, Request>,
-    running: BTreeMap<String, Running>,
     transfers: Transfers,
     pub stopping: bool,
     url: String,
@@ -243,11 +239,9 @@ impl Core {
                 enabled: true,
                 max_active: 128,
             })),
-            tracker: CommandTracker::new(ShellType::Bash),
             agents: BTreeMap::new(),
             sessions,
             requests: BTreeMap::new(),
-            running: BTreeMap::new(),
             transfers: Transfers::default(),
             stopping: false,
             url,
@@ -288,7 +282,9 @@ impl Core {
         owner: Option<&str>,
         req: &str,
     ) -> Result<Value> {
-        let root = workspace(root)?;
+        let resolved = workspace(root)?;
+        ensure!(owner.is_none() || resolved == root, "WORKSPACE_CHANGED");
+        let root = resolved;
         ensure!(
             owner.is_none() || self.policy.config.allowed(&root, "shell.open"),
             "DISABLED"
@@ -368,8 +364,8 @@ impl Core {
             s.partial.clear();
         }
         for (key, r) in &mut self.requests {
-            if (r.session() == id || r.outcome["sessionId"] == id) && (all || r.waiting()) {
-                if r.waiting() || r.outcome["status"] == "running" || self.transfers.active(key) {
+            if (r.session() == id || r.outcome["sessionId"] == id) && (all || r.pending()) {
+                if r.pending() || self.transfers.active(key) {
                     if let Err(e) = self.db.update(key, json!({"status":reason})) {
                         eprintln!("audit: {e}")
                     }
@@ -403,7 +399,7 @@ impl Core {
         for (id, r) in self
             .requests
             .iter()
-            .filter(|(_, r)| r.agent == agent && r.waiting())
+            .filter(|(_, r)| r.agent == agent && r.pending())
         {
             self.db.update(id, json!({"status":"disconnected"}))?;
             self.db.audit(
@@ -437,8 +433,6 @@ impl Core {
         }
         self.collect_frame(id)?;
         let s = self.sessions.remove(id).unwrap();
-        self.tracker.purge_socket(Some(&s.info().socket)).await;
-        self.running.remove(id);
         self.invalidate(id, "closed", true);
         self.db.forget(id)?;
         self.db.audit(
@@ -490,7 +484,7 @@ impl Core {
             self.agents.remove(&a);
         }
         for (id, r) in &mut self.requests {
-            if r.waiting() && r.created.elapsed().as_secs() >= r.ttl {
+            if r.pending() && r.created.elapsed().as_secs() >= r.ttl {
                 if r.tool == "shell.send" {
                     if let Some(s) = self.sessions.get_mut(r.session()) {
                         s.partial.clear();
@@ -502,9 +496,8 @@ impl Core {
                     .audit("expired", &r.agent, r.session(), json!({"requestId":id}))?;
             }
         }
-        self.requests.retain(|_, r| {
-            r.waiting() || r.created.elapsed().as_secs() < 900 || r.outcome["status"] == "running"
-        });
+        self.requests
+            .retain(|_, r| r.pending() || r.created.elapsed().as_secs() < 900);
         for key in self.transfers.expire() {
             if let Some(req) = self.requests.get_mut(&key) {
                 req.outcome["status"] = json!("expired");
@@ -531,63 +524,6 @@ impl Core {
                 self.close(&id, false).await?;
                 continue;
             }
-            if let Some(run) = self.running.get(&id) {
-                let result = self.tracker.get_command(&run.command).await;
-                let finished = result.as_ref().is_none_or(|r| r.status.is_terminal());
-                if finished || Instant::now() >= run.until {
-                    let value = match result {
-                        Some(r) if finished => {
-                            json!({"status":if r.exit_code.is_some(){"completed"}else{"tracking_error"},
-                            "exitCode":r.exit_code,"durationMs":run.started.elapsed().as_millis(),"output":self.policy.output(&self.sessions[&id].info().cwd,r.output.as_deref().unwrap_or("")),"truncated":r.output_truncated})
-                        }
-                        None => json!({"status":"tracking_error"}),
-                        _ => json!({"status":"timeout","stillRunning":true}),
-                    };
-                    let mut value = value;
-                    if let Some(req) = self.requests.get_mut(&run.request) {
-                        value["reviewStatus"] = req.outcome["reviewStatus"].clone();
-                        if req.outcome["status"] == "running"
-                            || (finished && req.outcome["status"] == "timeout")
-                        {
-                            if req.outcome["status"] == "timeout" {
-                                value["timedOut"] = json!(true);
-                                value["stillRunning"] = json!(false);
-                            }
-                            self.db.update(&run.request,json!({"status":value["status"],"exitCode":value["exitCode"],"durationMs":value["durationMs"],
-                                "stdout":value["output"],"truncated":value["truncated"],"completedAt":chrono::Utc::now().to_rfc3339()}))?;
-                            req.outcome = value.clone();
-                        }
-                    }
-                    if finished {
-                        let run = self.running.remove(&id).unwrap();
-                        self.sessions.get_mut(&id).unwrap().running = None;
-                        self.db.audit(
-                            "command_result",
-                            &run.agent,
-                            &id,
-                            json!({"requestId":run.request,"result":value}),
-                        )?;
-                    }
-                }
-            }
-            if !self.running.contains_key(&id) {
-                let next = self
-                    .requests
-                    .iter()
-                    .filter(|(_, r)| r.session() == id && r.outcome["status"] == "queued")
-                    .min_by_key(|(_, r)| r.created)
-                    .map(|(k, r)| (k.clone(), r.clone()));
-                if let Some((key, r)) = next {
-                    let result = self.apply(&key, &r, None).await;
-                    let current = self.requests.get_mut(&key).unwrap();
-                    if current.outcome["status"] == "queued" {
-                        let mut outcome = result.unwrap_or_else(|e| crate::diagnostics::failed(&e));
-                        outcome["reviewStatus"] = r.outcome["reviewStatus"].clone();
-                        current.outcome = outcome;
-                        self.db.update(&key,json!({"status":current.outcome["status"],"executedAt":chrono::Utc::now().to_rfc3339()}))?;
-                    }
-                }
-            }
         }
         Ok(())
     }
@@ -604,12 +540,12 @@ impl Core {
                 ensure!(r.args == args && r.tool == tool, "REQUEST_CONFLICT");
                 return Ok(r.result(id));
             }
-            if r.tool == tool && r.args == args && r.waiting() {
+            if r.tool == tool && r.args == args && r.pending() {
                 return Ok(r.result(id));
             }
         }
         ensure!(
-            same.clone().filter(|(_, r)| r.waiting()).count() < 8
+            same.clone().filter(|(_, r)| r.pending()).count() < 8
                 && same.count() < 256
                 && self.requests.len() < 1024,
             "QUEUE_FULL"
@@ -726,17 +662,7 @@ impl Core {
             json!({"requestId":id,"tool":r.tool,"via":source,"reason":reason}),
         )?;
         let result = if approve {
-            if r.tool == "shell.exec"
-                && (self.running.contains_key(r.session())
-                    || self.requests.values().any(|old| {
-                        old.session() == r.session() && old.outcome["status"] == "queued"
-                    }))
-            {
-                self.writable(&r.agent, r.session()).await?;
-                Ok(json!({"status":"queued"}))
-            } else {
-                self.apply(id, &r, root).await
-            }
+            self.apply(id, &r, root).await
         } else {
             if r.tool == "shell.send" {
                 if let Some(s) = self.sessions.get_mut(r.session()) {
@@ -776,7 +702,9 @@ impl Core {
             source
         });
         let status = reply["status"].clone();
-        let updated = if approve {
+        let updated = if approve && matches!(r.tool.as_str(), "shell.exec" | "shell.send") {
+            json!({"approvedBy":source,"status":"approved","approvedAt":chrono::Utc::now().to_rfc3339()})
+        } else if approve {
             json!({"approvedBy":source,"status":if status=="ready"{"executing"}else{status.as_str().unwrap_or("completed")},"executedAt":chrono::Utc::now().to_rfc3339()})
         } else {
             json!({"status":"rejected","rejectReason":reason})
@@ -791,13 +719,12 @@ impl Core {
         let id = r.session();
         match r.tool.as_str() {
             "shell.open" => {
-                let requested = a["workspace"].as_str();
-                let root = root.as_deref().or(requested).context("SELECT_WORKSPACE")?;
+                let requested = requested_workspace(a)?;
                 ensure!(
-                    requested.is_none_or(|p| p == root) && workspace(root)? == root,
+                    root.as_deref().is_none_or(|p| p == requested),
                     "WORKSPACE_CHANGED"
                 );
-                self.create(root, a["alias"].as_str(), Some(agent), key)
+                self.create(requested, a["alias"].as_str(), Some(agent), key)
                     .await
             }
             "shell.attach" => {
@@ -833,7 +760,7 @@ impl Core {
             tool => {
                 self.writable(agent, id).await?;
                 ensure!(
-                    self.requests[key].waiting() && r.created.elapsed().as_secs() < r.ttl,
+                    self.requests[key].pending() && r.created.elapsed().as_secs() < r.ttl,
                     "EXPIRED"
                 );
                 let s = self.sessions.get_mut(id).unwrap();
@@ -845,46 +772,16 @@ impl Core {
                 s.activity = Instant::now();
                 match tool {
                     "shell.exec" => {
-                        ensure!(s.running.is_none() && !s.raw, "SESSION_BUSY");
+                        ensure!(!s.raw, "MODE_CHANGED");
                         let cmd = text(a, "command")?;
-                        let mut script = NamedTempFile::new()?;
-                        writeln!(script, "{cmd}")?;
-                        script.flush()?;
                         self.db.audit(
                             "command",
                             agent,
                             id,
                             json!({"requestId":key,"command":self.policy.output(&i.cwd,cmd)}),
                         )?;
-                        let source = format!(
-                            "builtin source {}",
-                            shell_single_quote(script.path().to_str().context("INVALID_PATH")?)
-                        );
-                        let command = self
-                            .tracker
-                            .execute_command(
-                                &i.pane_id,
-                                &source,
-                                false,
-                                false,
-                                None,
-                                Some(i.socket),
-                            )
-                            .await?;
-                        s.running = Some(command.clone());
-                        self.running.insert(
-                            id.into(),
-                            Running {
-                                command,
-                                agent: agent.clone(),
-                                request: key.into(),
-                                started: Instant::now(),
-                                until: Instant::now()
-                                    + Duration::from_secs(a["timeout"].as_u64().unwrap_or(60)),
-                                _script: script,
-                            },
-                        );
-                        return Ok(json!({"status":"running"}));
+                        s.record.send_command(cmd).await?;
+                        return Ok(json!({"status":"approved"}));
                     }
                     "shell.raw" => {
                         s.partial.clear();
@@ -893,13 +790,13 @@ impl Core {
                     "shell.send" => {
                         ensure!(a["raw"] == s.raw, "MODE_CHANGED");
                         let data = a["data"].as_str().context("INVALID_INPUT")?;
-                        ensure!(s.raw || s.running.is_none(), "SESSION_BUSY");
                         // tmux parses a trailing semicolon as a command separator even with --.
                         // Hex keys keep untrusted bytes out of tmux's argument grammar.
                         let mut keys = vec!["send-keys", "-t", &i.pane_id, "-H"];
                         let bytes: Vec<_> = data.bytes().map(|b| format!("{b:02x}")).collect();
                         keys.extend(bytes.iter().map(String::as_str));
                         s.record.run(&keys).await?;
+                        return Ok(json!({"status":"approved"}));
                     }
                     "shell.signal" => {
                         if matches!(text(a, "signal")?, "SIGTERM" | "SIGHUP") {
@@ -939,7 +836,7 @@ impl Core {
                         .filter(|r| r.agent == agent)
                         .context("NOT_FOUND")?;
                     if a["cancel"] == true {
-                        ensure!(r.waiting(), "NOT_PENDING");
+                        ensure!(r.pending(), "NOT_PENDING");
                         r.outcome = json!({"status":"cancelled"});
                         self.db.update(id, json!({"status":"cancelled"}))?;
                         self.db
@@ -960,20 +857,7 @@ impl Core {
                 if let Some(name) = a["alias"].as_str() {
                     alias(name)?;
                 }
-                if let Some(target) = a["target"].as_str() {
-                    ensure!(a["workspace"].is_null(), "AMBIGUOUS_WORKSPACE");
-                    let resolved = mine
-                        .iter()
-                        .find_map(|s| {
-                            self.policy
-                                .config
-                                .workspace(&s.info().cwd)
-                                .filter(|w| w.name == target)
-                                .map(|w| w.path.as_str())
-                        })
-                        .unwrap_or(target);
-                    a["workspace"] = json!(resolved);
-                }
+                let path = requested_workspace(&a)?;
                 ensure!(a["mode"].is_null() || a["mode"] == "normal", "INVALID_MODE");
                 for field in ["cols", "rows"] {
                     ensure!(
@@ -982,16 +866,9 @@ impl Core {
                         "INVALID_DIMENSIONS"
                     );
                 }
-                let path = a["workspace"].as_str();
-                ensure!(
-                    path.is_none_or(
-                        |p| Path::new(p).is_absolute() && !p.chars().any(char::is_control)
-                    ),
-                    "INVALID_WORKSPACE"
-                );
                 if a["reuse"] != false {
                     if let Some(s) = mine.iter().find(|s| {
-                        path.is_none_or(|p| s.info().cwd == p)
+                        s.info().cwd == path
                             && a["alias"].as_str().is_none_or(|n| s.info().title == n)
                     }) {
                         s.record.verify().await?;
@@ -1147,7 +1024,7 @@ impl Core {
                 return Ok(json!({"status":"closed"}));
             }
             "shell.exec" => {
-                ensure!(!s.raw, "SESSION_BUSY");
+                ensure!(!s.raw, "MODE_CHANGED");
                 let cmd = text(&a, "command")?;
                 ensure!(
                     cmd.len() <= 16384
@@ -1155,10 +1032,6 @@ impl Core {
                             .chars()
                             .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
                     "INVALID_COMMAND"
-                );
-                ensure!(
-                    (1..=600).contains(&a["timeout"].as_u64().unwrap_or(60)),
-                    "INVALID_TIMEOUT"
                 );
             }
             "shell.send" => {
@@ -1336,7 +1209,7 @@ mod tests {
             .call(
                 "A",
                 "shell.open",
-                json!({"purpose":"test","requestId":"once"}),
+                json!({"purpose":"test","workspace":dir.path(),"requestId":"once"}),
             )
             .await
             .unwrap();
@@ -1345,7 +1218,7 @@ mod tests {
             .call(
                 "A",
                 "shell.open",
-                json!({"purpose":"changed","requestId":"once"})
+                json!({"purpose":"changed","workspace":dir.path(),"requestId":"once"})
             )
             .await
             .is_err());
@@ -1353,12 +1226,16 @@ mod tests {
         let decision = || Admin::Decide {
             id: id.into(),
             approve: true,
-            workspace: Some("/tmp".into()),
+            workspace: Some(dir.path().to_str().unwrap().into()),
         };
         assert!(core.manage(decision()).await.is_err());
         assert_eq!(core.requests[id].outcome["status"], "expired");
         let r = core
-            .call("A", "shell.open", json!({"purpose":"disconnected"}))
+            .call(
+                "A",
+                "shell.open",
+                json!({"purpose":"disconnected","workspace":dir.path()}),
+            )
             .await
             .unwrap();
         drop(life);
@@ -1366,7 +1243,7 @@ mod tests {
             .manage(Admin::Decide {
                 id: r["requestId"].as_str().unwrap().into(),
                 approve: true,
-                workspace: Some("/tmp".into())
+                workspace: Some(dir.path().to_str().unwrap().into())
             })
             .await
             .is_err());

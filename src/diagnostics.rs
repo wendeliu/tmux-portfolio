@@ -3,16 +3,6 @@ use serde_json::{json, Value};
 
 const CATALOG: &[(&str, &str, &str)] = &[
     (
-        "TIMEOUT",
-        "等待命令结果超时，命令可能仍在运行",
-        "用原 requestId 继续轮询，勿重复执行",
-    ),
-    (
-        "TRACKING_ERROR",
-        "无法确认命令退出状态",
-        "查看 shell.capture 和 relay.history，先核对副作用",
-    ),
-    (
         "DENIED",
         "本次申请未获批准",
         "停止操作并向用户确认，不要自动重提",
@@ -70,17 +60,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     (
         "INVALID_WORKSPACE",
         "工作区路径无效或不可用",
-        "使用存在的规范绝对目录，或省略 workspace 由审批人选择",
-    ),
-    (
-        "SELECT_WORKSPACE",
-        "尚未指定工作区",
-        "在审批窗口选择本机目录后再批准",
-    ),
-    (
-        "AMBIGUOUS_WORKSPACE",
-        "同时指定了 target 和 workspace",
-        "仅保留其中一个",
+        "shell.open 需要 workspace，填写服务器上的真实项目绝对路径，例如 /work/demo。请勿使用 ~、相对路径、符号链接或末尾斜杠",
     ),
     (
         "WORKSPACE_CHANGED",
@@ -91,11 +71,6 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "SESSION_LIMIT",
         "已达终端配额",
         "复用已有终端或请用户检查空闲终端和配额",
-    ),
-    (
-        "SESSION_BUSY",
-        "终端正忙或处于直发模式",
-        "查询 relay.status，等待当前任务完成或在合适时退出 raw 模式",
     ),
     (
         "SESSION_EXCLUSIVE",
@@ -110,7 +85,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     (
         "NOT_AUTHORIZED",
         "当前 MCP 接入没有获批终端",
-        "调用 shell.open 提交 purpose，等待人工批准后再操作",
+        "调用 shell.open 提交 purpose 和项目绝对路径 workspace，等待人工批准后再操作",
     ),
     (
         "NOT_OWNED",
@@ -191,11 +166,6 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "LINE_TOO_LONG",
         "未提交的输入累计超过 16384 字节",
         "检查已有缓冲，避免继续追加，改用较短的独立命令",
-    ),
-    (
-        "INVALID_TIMEOUT",
-        "命令等待时间无效",
-        "timeout 采用 1–600 的整数秒，waitMs 使用毫秒",
     ),
     (
         "INVALID_MODE",
@@ -416,8 +386,6 @@ pub fn explain_status(v: &mut Value) {
         return;
     }
     let code = match v["status"].as_str() {
-        Some("timeout") => "TIMEOUT",
-        Some("tracking_error") => "TRACKING_ERROR",
         Some("denied") => "DENIED",
         Some("expired") => "EXPIRED",
         Some("policy_changed") => "POLICY_CHANGED",

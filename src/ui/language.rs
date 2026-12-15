@@ -19,10 +19,11 @@ impl Language {
             }
             let (code, hint) = raw.rsplit_once(" · ").unwrap_or((&raw, ""));
             let advice = match code {
-                "INVALID_WORKSPACE" | "SELECT_WORKSPACE" | "WORKSPACE_CHANGED" => "Select an accessible workspace and retry.",
+                "INVALID_WORKSPACE" => "Use an existing, canonical absolute project directory.",
+                "WORKSPACE_CHANGED" => "Verify the original directory. Ask the agent to submit a new request if the path has changed.",
                 "ALIAS_TAKEN" => "Choose a different terminal name.",
                 "SESSION_LIMIT" => "Close an unused session or raise the session limit in Policies.",
-                "SESSION_BUSY" => "Wait for the current task to finish.",
+                "MODE_CHANGED" => "Check the current raw mode before sending more input.",
                 "SESSION_EXCLUSIVE" => "Detach the writable tmux client before trying again.",
                 "SESSION_GONE" | "NOT_FOUND" => "Refresh the list. The session or request may have ended.",
                 "NOT_PENDING" | "EXPIRED" => "The request is no longer pending. Check its status before submitting another.",

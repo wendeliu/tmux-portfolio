@@ -307,7 +307,7 @@ impl Console {
                 (lang.pick("今日命令", "Today"), "todayCommandCount"),
                 (lang.pick("已通过", "Approved"), "todayApproved"),
                 (lang.pick("已拒绝", "Rejected"), "todayRejected"),
-                (lang.pick("超时", "Timeouts"), "todayTimeout"),
+                (lang.pick("审批过期", "Expired"), "todayTimeout"),
                 (lang.pick("传输中", "Transfers"), "activeTransfers"),
             ] {
                 egui::Frame::group(ui.style())
@@ -327,10 +327,9 @@ impl Console {
         });
         ui.label(ui_format!(
             lang,
-            "累计 {} 条  ·  平均执行 {:.1} ms  ·  系统负载 {}",
-            "{} commands  ·  Average {:.1} ms  ·  System load {}",
+            "累计 {} 条  ·  系统负载 {}",
+            "{} commands  ·  System load {}",
             self.stats["commandCount"],
-            self.stats["avgDurationMs"].as_f64().unwrap_or(0.),
             text(&self.stats["loadAverage"])
                 .split_whitespace()
                 .take(3)
@@ -970,7 +969,7 @@ impl Console {
         }
         if !self.recording.is_null() {
             ui.collapsing(
-                lang.pick("会话时间线与执行结果", "Session timeline and results"),
+                lang.pick("会话时间线与审批记录", "Session timeline and approvals"),
                 |ui| show(ui, &self.recording),
             );
         }

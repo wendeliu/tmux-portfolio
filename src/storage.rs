@@ -266,7 +266,6 @@ impl Store {
         let mut timeline = vec![];
         let mut risk = json!({});
         let mut status = json!({});
-        let mut duration = 0;
         for row in stmt.query_map([id], |r| r.get::<_, String>(0))? {
             let mut cmd: Value = serde_json::from_str(&row?)?;
             cmd["seq"] = json!(timeline.len() + 1);
@@ -274,17 +273,16 @@ impl Store {
                 let k = cmd[field].as_str().unwrap_or("unknown");
                 totals[k] = json!(totals[k].as_u64().unwrap_or(0) + 1);
             }
-            duration += cmd["durationMs"].as_u64().unwrap_or(0);
             timeline.push(cmd);
         }
         Ok(
-            json!({"session":session,"meta":{"exportedAt":chrono::Utc::now().to_rfc3339(),"commandCount":timeline.len(),"totalDurationMs":duration,"riskSummary":risk,"statusSummary":status},"timeline":timeline}),
+            json!({"session":session,"meta":{"exportedAt":chrono::Utc::now().to_rfc3339(),"commandCount":timeline.len(),"riskSummary":risk,"statusSummary":status},"timeline":timeline}),
         )
     }
     pub fn stats(&self) -> Result<Value> {
-        let mut result=self.0.query_row("WITH c AS (SELECT at, json_extract(data,'$.status') status, json_extract(data,'$.durationMs') duration, date(at,'unixepoch','localtime')=date('now','localtime') today FROM commands)
-            SELECT count(*),coalesce(avg(duration),0),total(today),total(today AND status IN ('running','completed')),total(today AND status IN ('denied','rejected')),total(today AND status IN ('timeout','expired')) FROM c",
-            [],|r|Ok(json!({"commandCount":r.get::<_,u64>(0)?,"avgDurationMs":r.get::<_,f64>(1)?,"todayCommandCount":r.get::<_,f64>(2)? as u64,"todayApproved":r.get::<_,f64>(3)? as u64,"todayRejected":r.get::<_,f64>(4)? as u64,"todayTimeout":r.get::<_,f64>(5)? as u64})))?;
+        let mut result=self.0.query_row("WITH c AS (SELECT json_extract(data,'$.status') status, date(at,'unixepoch','localtime')=date('now','localtime') today FROM commands)
+            SELECT count(*),total(today),total(today AND status IN ('approved','completed')),total(today AND status IN ('denied','rejected')),total(today AND status='expired') FROM c",
+            [],|r|Ok(json!({"commandCount":r.get::<_,u64>(0)?,"todayCommandCount":r.get::<_,f64>(1)? as u64,"todayApproved":r.get::<_,f64>(2)? as u64,"todayRejected":r.get::<_,f64>(3)? as u64,"todayTimeout":r.get::<_,f64>(4)? as u64})))?;
         for (key, group, filter) in [
             ("riskDistribution", "json_extract(data,'$.riskLevel')", "1"),
             (

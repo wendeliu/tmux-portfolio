@@ -141,6 +141,7 @@ enum Action {
     /// Review one pending request in a real TTY
     Review {
         id: String,
+        /// Verify the requested workspace for shell.open. Cannot override it.
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
@@ -451,12 +452,14 @@ fn main() -> Result<()> {
                 .context("NOT_PENDING")?;
             println!("{}", serde_json::to_string_pretty(r)?);
             let workspace = if r["tool"] == "shell.open" {
-                let path = workspace
-                    .or_else(|| r["args"]["workspace"].as_str().map(PathBuf::from))
-                    .unwrap_or(std::env::current_dir()?);
-                let root = directory(&path)?;
-                println!("工作区 {root:?}");
-                Some(root)
+                let root = r["args"]["workspace"]
+                    .as_str()
+                    .context("INVALID_WORKSPACE")?;
+                if let Some(expected) = workspace {
+                    ensure!(directory(&expected)? == root, "WORKSPACE_CHANGED");
+                }
+                println!("申请工作区 {root:?}");
+                Some(root.to_owned())
             } else {
                 None
             };

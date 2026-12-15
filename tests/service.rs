@@ -184,22 +184,94 @@ impl Agent {
     fn status(&self, id: &Value) -> Value {
         self.call("relay.status", json!({"requestId":id}))
     }
+    fn open_in_test_dir(&self, s: &mut Server, mut args: Value) -> Value {
+        args["workspace"] = json!(s.dir.path());
+        self.approved(s, "shell.open", args)
+    }
     fn approved(&self, s: &mut Server, name: &str, args: Value) -> Value {
         let v = self.call(name, args);
         assert_eq!(v["status"], "pending", "{v}");
         let id = &v["requestId"];
         let reply = s.decide(id, true);
         assert!(reply["error"].is_null(), "{reply}");
-        for _ in 0..80 {
-            let result = self.status(id);
-            if result["status"] != "running" {
-                return result;
+        self.status(id)
+    }
+
+    fn screen_containing(&self, id: &Value, expected: &str) -> Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let screen = self.call("shell.capture", json!({"sessionId":id}));
+            if screen["output"].as_str().unwrap().contains(expected) {
+                return screen;
             }
-            sleep(Duration::from_millis(75))
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected {expected:?} in {screen}"
+            );
+            sleep(Duration::from_millis(35));
         }
-        panic!("still running")
     }
 }
+#[test]
+#[ignore]
+fn workspace_required_before_approval_and_reuse() {
+    let mut s = Server::new();
+    let a = Agent::new(&s);
+    let help = a.call("relay.help", json!({"tool":"shell.open"}));
+    assert!(help["inputSchema"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("workspace")));
+    assert!(help["example"]["arguments"]["workspace"]
+        .as_str()
+        .unwrap()
+        .starts_with('/'));
+    for args in [
+        json!({"purpose":"test"}),
+        json!({"purpose":"test","target":s.dir.path()}),
+        json!({"purpose":"test","workspace":" "}),
+        json!({"purpose":"test","workspace":null}),
+        json!({"purpose":"test","workspace":42}),
+    ] {
+        let err = a.call("shell.open", args);
+        assert_eq!(err["error"], "INVALID_ARGUMENTS", "{err}");
+        assert_eq!(err["field"], "workspace");
+        assert!(err["solution"].as_str().unwrap().contains("workspace"));
+    }
+    for path in [
+        ".",
+        "~/project",
+        "relative",
+        "/work/../other",
+        "/work/target\n",
+    ] {
+        let err = a.call("shell.open", json!({"purpose":"test","workspace":path}));
+        assert_eq!(err["error"], "INVALID_WORKSPACE", "{err}");
+    }
+    assert_eq!(s.status()["pending"], json!([]));
+    let first = a.open_in_test_dir(&mut s, json!({"purpose":"first"}));
+    assert_eq!(first["workspace"], json!(s.dir.path()));
+    let missing = a.call("shell.open", json!({"purpose":"reuse"}));
+    assert_eq!(missing["field"], "workspace");
+    assert_eq!(s.status()["pending"], json!([]));
+    let other = s.dir.path().join("另一个 project");
+    fs::create_dir(&other).unwrap();
+    let args = json!({"purpose":"second","workspace":other});
+    let r = a.call("shell.open", args.clone());
+    assert_eq!(r["status"], "pending");
+    assert_eq!(s.status()["pending"][0]["args"]["workspace"], json!(other));
+    let wrong = s.decide(&r["requestId"], true);
+    assert_eq!(wrong["error"], "WORKSPACE_CHANGED");
+    assert_eq!(s.status()["sessions"].as_array().unwrap().len(), 1);
+    let r = a.call("shell.open", args.clone());
+    let approved = s.admin(json!({"action":"decide","id":r["requestId"],"approve":true}));
+    assert_eq!(approved["result"]["status"], "approved", "{approved}");
+    let second = a.status(&r["requestId"]);
+    assert_eq!(second["workspace"], json!(other));
+    assert_ne!(first["sessionId"], second["sessionId"]);
+    assert_eq!(a.call("shell.open", args)["sessionId"], second["sessionId"]);
+}
+
 #[test]
 #[ignore]
 fn approval_ownership_lifecycle() {
@@ -216,9 +288,13 @@ fn approval_ownership_lifecycle() {
         .http("POST", json!({}), "Origin: https://untrusted.example\r\n")
         .0
         .contains("403"));
-    let args = json!({"purpose":"build project","alias":"build"});
+    let args = json!({"purpose":"build project","alias":"build","workspace":s.dir.path()});
     assert!(a.call("relay.targets", json!({}))["error"].is_string());
-    assert!(a.call("shell.open", json!({"owner":"other","purpose":"spoof"}))["error"].is_string());
+    assert!(a.call(
+        "shell.open",
+        json!({"workspace":s.dir.path(),"owner":"other","purpose":"spoof"})
+    )["error"]
+        .is_string());
     let first = a.call("shell.open", args.clone());
     assert_eq!(first["status"], "pending", "{first}");
     assert_eq!(first, a.call("shell.open", args.clone()));
@@ -245,7 +321,10 @@ fn approval_ownership_lifecycle() {
         *id
     );
     assert_eq!(
-        a.call("shell.open", json!({"purpose":"another","alias":"test"}))["status"],
+        a.call(
+            "shell.open",
+            json!({"workspace":s.dir.path(),"purpose":"another","alias":"test"})
+        )["status"],
         "pending"
     );
     assert_eq!(s.status()["sessions"].as_array().unwrap().len(), 1);
@@ -259,14 +338,16 @@ fn approval_ownership_lifecycle() {
         assert!(b.call(tool, json!({"sessionId":id}))["error"].is_string());
     }
     let task=a.approved(&mut s,"shell.exec",json!({"sessionId":id,"purpose":"test","command":"export TEST_VAR=works\ncat <<'END'\nhello world\nEND\nfalse"}));
-    assert_eq!(task["exitCode"], 1, "{task}");
+    assert_eq!(task["status"], "approved", "{task}");
+    assert!(task.get("exitCode").is_none() && task.get("output").is_none());
+    a.screen_containing(id, "hello world");
     let second = a.approved(
         &mut s,
         "shell.exec",
-        json!({"sessionId":id,"purpose":"verify","command":"test \"$TEST_VAR\" = works"}),
+        json!({"sessionId":id,"purpose":"verify","command":"echo persisted-$TEST_VAR"}),
     );
-    assert_eq!(second["exitCode"], 0, "{second}");
-    let screen = a.call("shell.capture", json!({"sessionId":id}));
+    assert_eq!(second["status"], "approved", "{second}");
+    let screen = a.screen_containing(id, "persisted-works");
     assert!(
         screen["output"].as_str().unwrap().contains("hello world"),
         "{screen}"
@@ -381,7 +462,7 @@ fn clients(s: &mut Server, readers: u64, writers: u64) {
 fn real_tty_takeover() {
     let mut s = Server::new();
     let a = Agent::new(&s);
-    let v = a.approved(&mut s, "shell.open", json!({"purpose":"tty test"}));
+    let v = a.open_in_test_dir(&mut s, json!({"purpose":"tty test"}));
     let id = &v["sessionId"];
     s.remember(id);
     let reader = Viewer::new(&s, id, true);
@@ -423,7 +504,7 @@ fn file_approvals_and_revocation() {
     let mut s = Server::new();
     let a = Agent::new(&s);
     let b = Agent::new(&s);
-    let v = a.approved(&mut s, "shell.open", json!({"purpose":"files"}));
+    let v = a.open_in_test_dir(&mut s, json!({"purpose":"files"}));
     let id = &v["sessionId"];
     s.remember(id);
     let bytes = b"hello";
@@ -497,7 +578,10 @@ fn registration_failure_rolls_back() {
     let a = Agent::new(&s);
     let db = rusqlite::Connection::open(s.dir.path().join("tmuxserver/state.sqlite3")).unwrap();
     db.execute_batch("CREATE TRIGGER reject_record BEFORE INSERT ON terminals BEGIN SELECT RAISE(FAIL,'test failure'); END;").unwrap();
-    let r = a.call("shell.open", json!({"purpose":"rollback"}));
+    let r = a.call(
+        "shell.open",
+        json!({"workspace":s.dir.path(),"purpose":"rollback"}),
+    );
     let id = &r["requestId"];
     assert!(s.decide(id, true)["error"].is_string());
     assert_eq!(a.status(id)["status"], "failed");
@@ -535,10 +619,12 @@ fn approved_tools_and_redaction() {
     let input = json!({"sessionId":id,"data":"export ANSWER=42\n","purpose":"set variable"});
     assert_eq!(
         a.approved(&mut s, "shell.send", input)["status"],
-        "completed"
+        "approved"
     );
-    let task=a.approved(&mut s,"shell.exec",json!({"sessionId":id,"purpose":"check variable","command":"echo token=abcdefg\ntest \"$ANSWER\" = 42"}));
-    assert_eq!(task["exitCode"], 0, "{task}");
+    let task=a.approved(&mut s,"shell.exec",json!({"sessionId":id,"purpose":"check variable","command":"echo token=abcdefg\necho received-$ANSWER"}));
+    assert_eq!(task["status"], "approved", "{task}");
+    let screen = a.screen_containing(id, "received-42");
+    assert!(!screen.to_string().contains("abcdefg"));
     assert!(!task.to_string().contains("abcdefg"));
     let history = a.call("relay.history", json!({"sessionId":id}));
     assert!(history["history"].is_array());
@@ -603,9 +689,8 @@ fn policy_history_and_backup() {
         "templates":[{"name":"diagnose","command":"echo private-example","allowDirectSend":true}],"delegationEnabled":true});
     let save = s.admin(json!({"action":"configure","config":cfg}));
     assert_eq!(save["result"]["status"], "saved", "{save}");
-    let v = a.approved(
+    let v = a.open_in_test_dir(
         &mut s,
-        "shell.open",
         json!({"purpose":"policy","alias":"one","cols":100,"rows":35}),
     );
     let id = &v["sessionId"];
@@ -625,12 +710,12 @@ fn policy_history_and_backup() {
     assert_eq!(block["error"], "BLACKLISTED", "{block}");
     let resp = a.call(
         "shell.exec",
-        json!({"sessionId":id,"command":"echo «NAME»","purpose":"mask","waitMs":3000}),
+        json!({"sessionId":id,"command":"echo «NAME»","purpose":"mask"}),
     );
-    assert_eq!(resp["exitCode"], 0, "{resp}");
+    assert_eq!(resp["status"], "approved", "{resp}");
     assert!(!resp.to_string().contains("private-example"));
-    let cap = a.call("shell.capture", json!({"sessionId":id}));
-    assert!(cap["output"].as_str().unwrap().contains("«NAME»"), "{cap}");
+    let cap = a.screen_containing(id, "«NAME»");
+    assert!(!cap.to_string().contains("private-example"));
     let history = a.call("relay.history", json!({"limit":2}));
     assert_eq!(history["count"], 2, "{history}");
     assert!(!history.to_string().contains("private-example"));
@@ -685,7 +770,7 @@ fn transfer_resume_and_rollback() {
     use sha2::{Digest, Sha256};
     let mut s = Server::new();
     let a = Agent::new(&s);
-    let v = a.approved(&mut s, "shell.open", json!({"purpose":"files"}));
+    let v = a.open_in_test_dir(&mut s, json!({"purpose":"files"}));
     let id = &v["sessionId"];
     s.remember(id);
     let path = s.dir.path().join("deep/path/file");
@@ -757,47 +842,48 @@ fn transfer_resume_and_rollback() {
 
 #[test]
 #[ignore]
-fn queue_and_takeover() {
+fn interactive_input_does_not_wait_for_command_completion() {
     let mut s = Server::new();
     let a = Agent::new(&s);
-    let v = a.approved(&mut s, "shell.open", json!({"purpose":"fifo"}));
+    let v = a.open_in_test_dir(&mut s, json!({"purpose":"interactive"}));
     let id = &v["sessionId"];
-    s.remember(id);
-    let start = |s: &mut Server, cmd: &str| {
-        let r = a.call(
+    let cmd = r#"read -r -p "input-$((2+3))> " answer; echo "reply-$answer""#;
+    let receipt = a.approved(
+        &mut s,
+        "shell.exec",
+        json!({"purpose":"ask","command":cmd,"sessionId":id}),
+    );
+    assert_eq!(receipt["status"], "approved", "{receipt}");
+    a.screen_containing(id, "input-5>");
+    let reply = a.approved(
+        &mut s,
+        "shell.send",
+        json!({"sessionId":id,"purpose":"reply","data":"hello\n"}),
+    );
+    assert_eq!(reply["status"], "approved", "{reply}");
+    let screen = a.screen_containing(id, "reply-hello");
+    for marker in ["TMUX_MCP_START_", "TMUX_MCP_DONE_", "builtin source"] {
+        assert!(!screen.to_string().contains(marker));
+    }
+    assert_eq!(receipt, a.status(&receipt["requestId"]));
+    let history = a.call("relay.history", json!({"sessionId":id}));
+    for entry in history["commands"].as_array().unwrap() {
+        assert_eq!(entry["status"], "approved");
+        for field in ["exitCode", "stdout", "durationMs", "completedAt"] {
+            assert!(entry.get(field).is_none(), "{entry}");
+        }
+    }
+    assert!(s.status()["sessions"][0].get("busy").is_none());
+    let schema = a.call("relay.help", json!({"tool":"shell.exec"}));
+    for key in ["waitMs", "timeout"] {
+        assert!(schema["inputSchema"]["properties"].get(key).is_none());
+        let err = a.call(
             "shell.exec",
-            json!({"purpose":"test","command":cmd,"sessionId":id}),
+            json!({"sessionId":id,"command":"pwd","purpose":"legacy args", (key):1}),
         );
-        assert_eq!(r["status"], "pending", "{r}");
-        let reply = s.decide(&r["requestId"], true);
-        assert!(reply["error"].is_null(), "{reply}");
-        r["requestId"].clone()
-    };
-    start(&mut s, "sleep 1");
-    let q = start(&mut s, "echo queued");
-    assert_eq!(a.status(&q)["status"], "queued");
-    for _ in 0..70 {
-        if a.status(&q)["status"] == "completed" {
-            break;
-        }
-        sleep(Duration::from_millis(80))
+        assert_eq!(err["field"], key);
+        assert!(err["solution"].as_str().unwrap().contains("shell.capture"));
     }
-    assert_eq!(a.status(&q)["status"], "completed");
-    let running = start(&mut s, "while [ ! -f finish ]; do sleep 0.1; done");
-    let q = start(&mut s, "touch unexpected");
-    assert_eq!(a.status(&q)["status"], "queued");
-    let _writer = Viewer::new(&s, id, false);
-    clients(&mut s, 0, 1);
-    assert_eq!(a.status(&q)["status"], "taken_over");
-    fs::write(s.dir.path().join("finish"), b"").unwrap();
-    for _ in 0..70 {
-        if a.status(&running)["status"] == "completed" {
-            break;
-        }
-        sleep(Duration::from_millis(80));
-    }
-    assert_eq!(a.status(&running)["exitCode"], 0);
-    assert!(!s.dir.path().join("unexpected").exists());
 }
 
 #[test]
@@ -841,10 +927,10 @@ fn reviewer_retry_and_fallback() {
         }
     });
     let a = Agent::new(&s);
-    let v = a.approved(&mut s, "shell.open", json!({"purpose":"review"}));
+    let v = a.open_in_test_dir(&mut s, json!({"purpose":"review"}));
     let id = &v["sessionId"];
     s.remember(id);
-    for (n, expected) in ["completed", "denied", "pending"].iter().enumerate() {
+    for (n, expected) in ["approved", "denied", "pending"].iter().enumerate() {
         let r = a.call(
             "shell.exec",
             json!({"purpose":"test","sessionId":id,"command":format!("echo review{n}")}),
@@ -887,30 +973,33 @@ fn independent_terminals_and_delegation() {
     );
     let mut jobs = vec![];
     for n in 0..4 {
-        let v = a.approved(
+        let v = a.open_in_test_dir(
             &mut s,
-            "shell.open",
             json!({"purpose":"parallel","alias":format!("task{n}")}),
         );
         let id = &v["sessionId"];
         s.remember(id);
-        let args = json!({"sessionId":id,"command":format!("echo task{n}"),"purpose":"parallel"});
+        let args =
+            json!({"sessionId":id,"command":format!("echo task-$(({n}+1))"),"purpose":"parallel"});
         let first = a.approved(&mut s, "shell.exec", args.clone());
-        assert_eq!(first["status"], "completed", "{first}");
+        assert_eq!(first["status"], "approved", "{first}");
         jobs.push(args);
     }
     std::thread::scope(|scope| {
-        for (n, mut args) in jobs.into_iter().enumerate() {
+        for (n, args) in jobs.into_iter().enumerate() {
             let agent = &a;
             scope.spawn(move || {
-                args["waitMs"] = json!(5000);
-                let r = agent.call("shell.exec", args);
+                let r = agent.call("shell.exec", args.clone());
                 assert_eq!(r["reviewStatus"], "delegated", "{r}");
-                assert_eq!(r["output"].as_str().unwrap().trim(), format!("task{n}"));
+                assert_eq!(r["status"], "approved");
+                agent.screen_containing(&args["sessionId"], &format!("task-{}", n + 1));
             });
         }
     });
-    let more = a.call("shell.open", json!({"alias":"extra","purpose":"quota"}));
+    let more = a.call(
+        "shell.open",
+        json!({"workspace":s.dir.path(),"alias":"extra","purpose":"quota"}),
+    );
     assert_eq!(more["status"], "pending");
     assert!(s.decide(&more["requestId"], true)["error"].is_string());
     assert_eq!(
@@ -947,7 +1036,10 @@ fn help_and_actionable_errors_before_approval() {
     );
     assert_eq!(missing["field"], "purpose");
     assert!(!missing.to_string().contains("sensitive"));
-    let wrong = a.call("shell.open", json!({"purpose":"test","reuse":"yes"}));
+    let wrong = a.call(
+        "shell.open",
+        json!({"workspace":s.dir.path(),"purpose":"test","reuse":"yes"}),
+    );
     assert_eq!(wrong["field"], "reuse");
     let missing = a.call(
         "fs.upload",
@@ -973,7 +1065,10 @@ fn portable_json_survives_restart_and_is_shared_with_desktop() {
         0o600
     );
     let a = Agent::new(&s);
-    let request = a.call("shell.open", json!({"purpose":"Test appearance changes"}));
+    let request = a.call(
+        "shell.open",
+        json!({"workspace":s.dir.path(),"purpose":"Test appearance changes"}),
+    );
     assert_eq!(request["status"], "pending");
     s.admin(json!({"action":"appearance","theme":"light"}));
     s.admin(json!({"action":"appearance","language":"en"}));

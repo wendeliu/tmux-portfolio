@@ -26,13 +26,12 @@ impl Core {
             || s.activity.elapsed().as_secs() < mins * 60
             || s.exclusive()
             || !s.clients.readers.is_empty()
-            || s.running.is_some()
             || !s.partial.is_empty()
             || self.transfers.count(id) > 0
             || self
                 .requests
                 .values()
-                .any(|r| r.session() == id && r.waiting())
+                .any(|r| r.session() == id && r.pending())
         {
             return false;
         }
@@ -73,7 +72,7 @@ impl Core {
         self.ai = Default::default();
         self.delegated.clear();
         for (id, r) in &mut self.requests {
-            if r.waiting() || self.transfers.active(id) {
+            if r.pending() || self.transfers.active(id) {
                 r.outcome = json!({"status":"policy_changed"});
                 self.db.update(id, r.outcome.clone())?;
             }
