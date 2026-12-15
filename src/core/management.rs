@@ -148,11 +148,7 @@ impl Core {
                 out["pendingApprovalCount"] =
                     json!(self.requests.values().filter(|r| r.pending()).count());
                 out["maxSessions"] = json!(self.policy.config.max_sessions);
-                out["activeTransfers"] = json!(self
-                    .sessions
-                    .keys()
-                    .map(|id| self.transfers.count(id))
-                    .sum::<usize>());
+                out["activeTransfers"] = json!(self.transfers.active_count());
                 Ok(out)
             }
             Admin::Health => {

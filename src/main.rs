@@ -6,6 +6,7 @@ mod local;
 mod mcp;
 mod policy;
 mod reviewer;
+mod service;
 mod settings;
 mod skill;
 #[cfg(target_os = "linux")]
@@ -23,7 +24,7 @@ use local::request;
 use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     thread,
     time::Duration,
 };
@@ -45,6 +46,8 @@ enum Action {
         port: Option<u16>,
         #[arg(long, hide = true)]
         background: bool,
+        #[arg(long, hide = true, requires = "background", conflicts_with = "port")]
+        resume: bool,
     },
     /// Open the native management window
     Desktop,
@@ -305,31 +308,16 @@ fn desktop() -> Result<()> {
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some(),
         "no desktop session, run tmux-portfolio serve"
     );
-    if request(Admin::Status).is_err() {
-        let mut child = Command::new(std::env::current_exe()?)
-            .args(["serve", "--background"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        for _ in 0..60 {
-            if request(Admin::Status).is_ok() {
-                break;
-            }
-            ensure!(
-                child.try_wait()?.is_none(),
-                "service startup failed, run tmux-portfolio serve for diagnostics"
-            );
-            thread::sleep(Duration::from_millis(100));
-        }
-        request(Admin::Status)?;
-        thread::spawn(move || child.wait());
-    }
-    ui::run()
+    let (state, notice) = service::startup()?;
+    ui::run(state, notice)
 }
 fn main() -> Result<()> {
     let action = match Args::parse().command.unwrap_or(Action::Desktop) {
-        Action::Serve { port, background } => return local::start(port, background),
+        Action::Serve {
+            port,
+            background,
+            resume,
+        } => return local::start(port, background, resume),
         Action::Desktop => return desktop(),
         Action::Status => Admin::Status,
         Action::History => Admin::History,

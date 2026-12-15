@@ -14,8 +14,8 @@
 
 | 来源 | 如何运行 |
 | --- | --- |
-| 已取得 Debian 包 | 在包所在目录运行 `sudo apt install ./tmux-portfolio_0.4.0_amd64.deb`，然后从应用菜单打开 **tmux portfolio** |
-| 已取得便携包 | 把 `tmux-portfolio-0.4.0-linux-x86_64.tar.gz` 解压到自己的可写目录，运行 `./bin/tmux-portfolio` |
+| 已取得 Debian 包 | 在包所在目录运行 `sudo apt install ./tmux-portfolio_0.5.0_amd64.deb`，然后从应用菜单打开 **tmux portfolio** |
+| 已取得便携包 | 把 `tmux-portfolio-0.5.0-linux-x86_64.tar.gz` 解压到自己的可写目录，运行 `./bin/tmux-portfolio` |
 | 源码 | 准备稳定版 Rust 和 Cargo，在 Ubuntu 上执行下列命令 |
 
 ```bash
@@ -62,14 +62,25 @@ tmux-portfolio stop
 
 ## 设置
 
-![设置页展示 Agent 连接、语言、主题、AI 审核和实际配置文件路径](preview/settings.png)
+![设置页展示后台版本和重启按钮、Agent 连接、语言、主题和 AI 审核](preview/settings.png)
 
 点击管理窗口左下角「设置」。窄窗口会将左栏折叠为图标，设置使用齿轮图标。
 
+- **后台服务** 显示桌面版本、后台版本和管理协议版本。点击「重启后台服务」可查看受影响的终端和 Agent 数量，再决定是否继续。
 - **Agent 连接** 提供「安装 Skill」「复制提示词」和「复制 MCP 地址」。将提示词粘贴到 Agent 会话，它会使用当前 MCP 地址并申请一个独立终端。Agent 会填写当前项目的绝对路径，无法确定时会先询问你。批准后 Agent 会报告会话信息。复制本身只写入剪贴板。若服务地址变化，请重新复制。
 - **语言 / Language** 在「外观」旁选择「简体中文」或「English」。默认使用简体中文，界面与「复制提示词」会立即切换。命令、终端输出、工作区路径和已保存的规则保留原文。
 - **外观** 提供深色、浅色、复古 XP 和 macOS 四种风格。点击预览即可切换。外观只影响管理窗口，系统终端仍使用自身配色。
 - **AI 审核 API** 可以先用示例命令测试当前配置，再决定是否启用。这里也能为已连接的 Agent 设置专属要求、查看实时队列和审核记录。详见 [AI 模型审核](#ai-模型审核)。
+
+### 后台服务升级与重启
+
+安装新版后打开桌面程序。启动时，程序检查正在运行的服务版本、管理协议和所需能力，包括 MCP、tmux 会话恢复、重启保护及 Linux 上的 S-RPC 发现。运行 `tmux-portfolio status` 也可以查看 `serviceVersion`、`protocolVersion` 和 `capabilities`。每次启动后台都会生成新的 `serviceId`。
+
+- **空闲时**，如果检测到旧版本或缺少所需能力，桌面程序自动用本机新版程序替换后台，完成后显示通知。空闲表示没有受管终端、已登记的 Agent、待审批请求或进行中的文件传输。
+- **有活动会话时**，版本提示会留在窗口顶部。可以继续工作，或点击「平滑重启…」查看影响并确认。版本一致时可使用 **设置 → 后台服务 → 重启后台服务**。有待审批请求或传输时，先处理申请或等待传输结束。
+- **旧服务未上报版本时**，界面显示「未上报」。对于可识别的旧版（如 0.4.0），程序在停止前再次查询活动状态。自 0.5.0 起，后台在同一次操作中检查并停止接入。后台版本或协议比桌面程序更新时，请升级桌面程序。
+
+重启保留原 MCP 地址和配置文件，重新核对已登记的 tmux 终端。终端中的进程继续运行。Agent 连接和授权会失效，重新连接后使用 `shell.attach`，传入原 `sessionId`、`recover: true` 和 `purpose` 申请恢复。仅通过环境变量配置的 AI 审核凭据取自启动桌面程序的环境。
 
 ### 配置文件
 
@@ -84,7 +95,7 @@ tmux-portfolio stop
 
 JSON 中的 `appearance` 保存语言和主题，`policy` 包含工作区策略、审批、评分、模板、脱密和 AI 审核设置。`port` 默认为 17300。用 `tmux-portfolio serve --port 17301` 成功绑定新端口后会记住它，`--port 0` 仅本次使用随机端口。
 
-从旧版升级时先运行 `tmuxserver stop`。首次创建配置时，程序导入原有 SQLite 策略及 `theme`、`language` 偏好。已有 JSON 时，程序以 JSON 为准。界面切换外观、语言时立即保存，策略和 AI 配置在点击保存并确认后写入。文件权限为 `0600`，包含明文脱密关键词。迁移便携版时请一并复制该文件。
+从无法识别的早期 tmuxserver 版本迁移时先运行 `tmuxserver stop`。首次创建配置时，程序导入原有 SQLite 策略及 `theme`、`language` 偏好。已有 JSON 时，程序以 JSON 为准。界面切换外观、语言时立即保存，策略和 AI 配置在点击保存并确认后写入。文件权限为 `0600`，包含明文脱密关键词。迁移便携版时请一并复制该文件。
 
 手动编辑前先执行 `tmux-portfolio stop`。保存后重新启动服务。配置无效时，服务会中止启动并保留文件，运行 `tmux-portfolio serve` 可查看具体错误。`config --out` 与 `configure` 只导出和导入 `policy` 部分。
 
@@ -304,7 +315,7 @@ SQLite 位于 `$XDG_DATA_HOME/tmuxserver/state.sqlite3`，默认在 ~/.local/sha
 
 | 现象 | 检查和处理 |
 | --- | --- |
-| GUI 没有启动 | 在终端运行 `tmux-portfolio serve` 查看错误。检查图形环境、tmux、端口和 JSON。已运行旧服务时先停止旧版 |
+| GUI 没有启动 | 在终端运行 `tmux-portfolio serve` 查看错误。检查图形环境、tmux、端口和 JSON。后台版本更新时，请更新桌面程序 |
 | 已安装 Skill，Agent 仍找不到工具 | 在 MCP 客户端核对 URL 与传输方式，重载客户端，再用 `relay.help` 验证 |
 | 申请过期或重复出现 | 每次申请只提交一次。用同一个 MCP 逻辑连接及原 `requestId` 查询。过期后请用户确认是否仍需执行 |
 | `SESSION_EXCLUSIVE` | 有人正在接管，等可写客户端分离。旁观使用只读连接 |

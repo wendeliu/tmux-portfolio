@@ -72,13 +72,21 @@ fn peer_uid(stream: &UnixStream) -> Result<u32> {
     Ok(uid)
 }
 pub fn request(action: Admin) -> Result<Value> {
-    let mut stream =
+    exchange(connect_admin()?, action)
+}
+
+pub(crate) fn connect_admin() -> Result<UnixStream> {
+    let stream =
         UnixStream::connect(socket()?).context("cannot reach service, run tmux-portfolio serve")?;
     ensure!(
         peer_uid(&stream)? == geteuid().as_raw(),
         "invalid service uid"
     );
     stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+    Ok(stream)
+}
+
+pub(crate) fn exchange(mut stream: UnixStream, action: Admin) -> Result<Value> {
     stream.write_all(&serde_json::to_vec(&action)?)?;
     stream.shutdown(std::net::Shutdown::Write)?;
     let mut buf = Vec::new();
@@ -121,7 +129,20 @@ async fn handle(mut stream: tokio::net::UnixStream, state: Shared) -> Result<()>
         stream.write_all(&serde_json::to_vec(&detail)?).await?;
         return Ok(());
     };
-    let reply = match state.lock().await.manage(action).await {
+    let restart = matches!(action, Admin::PrepareRestart { .. });
+    let mut core = state.lock().await;
+    let reply = match core.manage(action).await {
+        Ok(v) if restart => {
+            // Do not let the shutdown tick exit before the desktop has the
+            // acknowledgement. A disconnected desktop cancels the restart.
+            let bytes = serde_json::to_vec(&json!({"result":v}))?;
+            let sent = tokio::time::timeout(Duration::from_secs(2), stream.write_all(&bytes)).await;
+            if !matches!(sent, Ok(Ok(()))) {
+                core.stopping = false;
+            }
+            sent??;
+            return Ok(());
+        }
         Ok(v) => json!({"result":v}),
         Err(e) => {
             let mut detail = crate::diagnostics::failure(&e);
@@ -129,10 +150,11 @@ async fn handle(mut stream: tokio::net::UnixStream, state: Shared) -> Result<()>
             detail
         }
     };
+    drop(core);
     stream.write_all(&serde_json::to_vec(&reply)?).await?;
     Ok(())
 }
-pub fn start(port: Option<u16>, background: bool) -> Result<()> {
+pub fn start(port: Option<u16>, background: bool, resume: bool) -> Result<()> {
     if background {
         rustix::process::setsid()?;
     }
@@ -176,27 +198,65 @@ pub fn start(port: Option<u16>, background: bool) -> Result<()> {
         "install tmux and Bash first (expected tmux at {})",
         managed_tmux_program().display()
     );
-    tokio::runtime::Runtime::new()?.block_on(serve(port, model_key, model))
+    let runtime = tokio::runtime::Runtime::new()?;
+    let resume = if resume {
+        writeln!(std::io::stdout(), "{}", crate::service::VERSION)?;
+        std::io::stdout().flush()?;
+        Some(serde_json::from_reader(std::io::stdin().take(65536))?)
+    } else {
+        None
+    };
+    runtime.block_on(serve(port, model_key, model, resume))
 }
-async fn serve(port: Option<u16>, model_key: String, model: String) -> Result<()> {
+async fn serve(
+    port: Option<u16>,
+    model_key: String,
+    model: String,
+    resume: Option<crate::service::Resume>,
+) -> Result<()> {
     let dir = data()?;
     let lock = fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(dir.join("service.lock"))?;
-    lock.try_lock().context("service already running")?;
+    if resume.is_some() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => return Ok::<_, std::io::Error>(()),
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await
+                    }
+                    Err(std::fs::TryLockError::Error(e)) => return Err(e),
+                }
+            }
+        })
+        .await
+        .context("previous service did not stop")??;
+    } else {
+        lock.try_lock().context("service already running")?;
+    }
     let path = socket()?;
     let db = crate::storage::Store::open(&dir.join("state.sqlite3"))?;
-    let (mut settings, policy) =
-        crate::settings::Settings::open(crate::settings::location(&dir)?, &dir, &db)?;
+    let (mut settings, policy) = if let Some(ref handoff) = resume {
+        crate::settings::Settings::existing(handoff.config.clone(), &dir)?
+    } else {
+        crate::settings::Settings::open(crate::settings::location(&dir)?, &dir, &db)?
+    };
     settings.env_model = model;
     settings.set_env_key(&policy.config.ai.api_url, model_key)?;
-    let port = port.unwrap_or(settings.port);
+    let port = resume
+        .as_ref()
+        .map(|r| r.port)
+        .or(port)
+        .unwrap_or(settings.port);
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .context("MCP port unavailable")?;
-    settings.save_port(&policy.config, port)?;
+    if resume.is_none() {
+        settings.save_port(&policy.config, port)?;
+    }
     let port = listener.local_addr()?.port();
     let url = format!("http://127.0.0.1:{port}/api/mcp");
     let state = Arc::new(Mutex::new(
@@ -216,7 +276,9 @@ async fn serve(port: Option<u16>, model_key: String, model: String) -> Result<()
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut tick = tokio::time::interval(Duration::from_millis(350));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    println!("{url}");
+    if resume.is_none() {
+        println!("{url}");
+    }
     loop {
         tokio::select! {
             _=term.recv()=>break,

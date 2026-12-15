@@ -12,8 +12,8 @@ tmux portfolio runs on Linux under one local account. The desktop uses X11 or Wa
 
 | Starting point | How to launch |
 | --- | --- |
-| A Debian package | Run `sudo apt install ./tmux-portfolio_0.4.0_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
-| A portable archive | Extract `tmux-portfolio-0.4.0-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
+| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.0_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
+| A portable archive | Extract `tmux-portfolio-0.5.0-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
 | Source code | Install stable Rust and Cargo, then run the commands below. |
 
 ```bash
@@ -57,12 +57,23 @@ Review, close and stop require an interactive terminal. Read the prompt and ente
 
 ## Settings
 
-![Settings shows the MCP endpoint, install and copy controls, language, themes, review API and active settings path](preview/settings-en.png)
+![Settings shows service versions and restart, the MCP endpoint, agent controls, language, themes and AI review](preview/settings-en.png)
 
+- **Background service** shows the desktop, service and admin protocol versions. Click **Restart background service** to review the terminal and agent counts before confirming.
 - **Agent connection** contains **Install Skill**, **Copy prompt** and **Copy MCP URL**. The copied prompt uses the current language and endpoint. Copy it again after changing the port.
 - **Appearance** offers [Dark](preview/dark.png), [Light](preview/light.png), [Retro XP](preview/xp.png) and [macOS](preview/mac.png). The language and theme change immediately. Terminal colors, command text, file paths and saved rule values stay as they are.
 - **AI review API** lets you test a model, customize review by connection and monitor pending work. See [AI review](#ai-review).
 - **Settings file** shows the actual file used by the running service. The CLI reports the same path in `status` under `configPath`.
+
+### Service upgrades and restarts
+
+Open the desktop app after installing an update. At startup it checks the service version, admin protocol and required capabilities, including MCP, tmux session recovery, guarded restart and S-RPC discovery on Linux. Run `tmux-portfolio status` to inspect `serviceVersion`, `protocolVersion` and `capabilities`. Each service instance has a new `serviceId`.
+
+- **Idle service**. The desktop automatically replaces an older service or one missing required capabilities with the installed executable and reports the result. Idle means no managed terminals, registered agents, pending approvals or active transfers.
+- **Active sessions**. A mismatch warning stays visible. Keep working or select **Restart safely…** to review the impact and confirm. **Settings → Background service → Restart background service** also works when versions match. Resolve pending requests and wait for file transfers to finish first.
+- **Unreported version**. For recognized older releases such as 0.4.0, the desktop rechecks activity just before stopping the service. Starting with 0.5.0 the service checks activity and stops accepting work in one operation. If the service or protocol is newer, update the desktop app.
+
+A restart keeps the MCP URL and configuration file and verifies registered tmux terminals. Terminal processes continue running. Agent connections and grants expire. To request access again, reconnect and call `shell.attach` with the original `sessionId`, `recover: true` and a `purpose`. AI review credentials supplied only through environment variables come from the desktop launch environment.
 
 ### Configuration and upgrades
 
@@ -77,7 +88,7 @@ The service writes `tmux-portfolio.json` beside its executable. A different shel
 
 The `appearance` object holds `language` (`zh` or `en`) and `theme` (`dark`, `light`, `xp` or `macos`). The `policy` object holds workspace policies, review modes, risk scoring, templates, redaction and AI settings. The default `port` is 17300. A successful `tmux-portfolio serve --port 17301` remembers that port. Use `--port 0` for a temporary free port.
 
-When upgrading from tmuxserver, run the original `tmuxserver stop` command first. On first creation, the service imports the previous SQLite policy and the old `language` and `theme` files. Existing JSON takes precedence. Install the renamed `tmux-portfolio` Skill for your agent.
+When migrating from an unrecognized early tmuxserver version, run the original `tmuxserver stop` command first. On first creation, the service imports the previous SQLite policy and the old `language` and `theme` files. Existing JSON takes precedence. Install the renamed `tmux-portfolio` Skill for your agent.
 
 Stop the service before editing the JSON, then restart it. An invalid file stops startup and remains intact. Run `tmux-portfolio serve` in a terminal to locate the error. The file is private to the owner (mode `0600`) and contains literal redaction keywords. Keep it out of version control. Copy it with the executable if you move a portable installation.
 
@@ -285,7 +296,7 @@ Session registration, policy snapshots and history live in `$XDG_DATA_HOME/tmuxs
 
 | Symptom | Next step |
 | --- | --- |
-| Window fails to start | Run `tmux-portfolio serve` in a terminal for diagnostics. Check the display, tmux, port and JSON. Stop an older service before upgrading. |
+| Window fails to start | Run `tmux-portfolio serve` in a terminal for diagnostics. Check the display, tmux, port and JSON. Update the desktop app if the service is newer. |
 | Skill installed but tools missing | Check the client's full MCP URL and transport, reload it and try `relay.help`. For HTTP 403 check the local Host and Origin. |
 | Request expires or appears twice | Poll the original request ID on the same logical connection. Confirm the task is still needed before requesting it again. |
 | `SESSION_EXCLUSIVE` | Wait for the last writable client to detach. Use **Watch** for observation. |

@@ -355,6 +355,12 @@ impl Task {
 #[derive(Default)]
 pub struct Transfers(HashMap<String, Task>);
 impl Transfers {
+    pub fn active_count(&self) -> usize {
+        self.0
+            .values()
+            .filter(|task| task.completed.is_none())
+            .count()
+    }
     pub fn count(&self, id: &str) -> usize {
         self.0
             .values()

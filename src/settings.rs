@@ -109,6 +109,15 @@ pub fn location(data: &Path) -> Result<PathBuf> {
 
 impl Settings {
     pub fn open(path: PathBuf, data: &Path, db: &Store) -> Result<(Self, Policy)> {
+        Self::load(path, data, Some(db))
+    }
+
+    // Validate a replacement before asking the running service to stop.
+    pub fn existing(path: PathBuf, data: &Path) -> Result<(Self, Policy)> {
+        Self::load(path, data, None)
+    }
+
+    fn load(path: PathBuf, data: &Path, db: Option<&Store>) -> Result<(Self, Policy)> {
         let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
         let opened = fs::File::options()
             .read(true)
@@ -140,7 +149,9 @@ impl Settings {
                     language: legacy(data.join("language")),
                 },
                 port: default_port(),
-                policy: db.config()?,
+                policy: db
+                    .context("Missing running service configuration")?
+                    .config()?,
                 encrypted_key: String::new(),
             },
             Err(e) => {

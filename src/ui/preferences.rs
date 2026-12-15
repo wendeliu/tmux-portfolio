@@ -56,6 +56,7 @@ impl App {
     pub(super) fn preferences(&mut self, ui: &mut Ui, url: &str) {
         let lang = self.lang;
         let p = self.theme.colors();
+        self.service_settings(ui);
         chrome::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {

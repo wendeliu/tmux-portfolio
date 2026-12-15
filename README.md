@@ -78,7 +78,9 @@ cargo run --locked
 
 服务把语言、主题、端口、审批策略、脱密规则和 AI 审核设置保存在**可执行文件旁的 `tmux-portfolio.json`**。在「设置」底部可以查看实际路径。开发版默认使用 `target/debug/tmux-portfolio.json`。如果安装目录不可写，程序会使用用户数据目录，默认是 `~/.local/share/tmuxserver/`。
 
-从 tmuxserver 升级时，先用旧版的 `tmuxserver stop` 停止服务，再启动新版。第一次创建 JSON 时会导入旧版策略、语言和主题。使用 Agent 时，请在设置中安装新版 `tmux-portfolio` Skill。手动修改 JSON 前先停止服务，修改后重新启动。配置包含脱密关键词，请妥善保管。
+桌面程序启动时会核对后台版本和协议能力。空闲时自动升级旧服务，有活动会话时可选择「平滑重启」。同版本也可以在 **设置 → 后台服务 → 重启后台服务** 手动重启。tmux 任务继续运行，MCP 地址保持不变，Agent 需要重新接入。详见[后台服务升级与重启](GUIDE.zh-CN.md#后台服务升级与重启)。
+
+从无法识别的早期 tmuxserver 迁移时，先用旧版的 `tmuxserver stop` 停止服务，再启动新版。第一次创建 JSON 时会导入旧版策略、语言和主题。使用 Agent 时，请在设置中安装新版 `tmux-portfolio` Skill。手动修改 JSON 前先停止服务，修改后重新启动。配置包含脱密关键词，请妥善保管。
 
 ### 连接 Claude Code、Codex 或其他 MCP 客户端
 
@@ -171,7 +173,9 @@ For a packaged build, install the `.deb` and run `tmux-portfolio`, or extract th
 
 The service saves language, theme, port, approval policies, redaction rules and AI review settings in **`tmux-portfolio.json` beside the executable**. The bottom of Settings shows the active path. Development builds use `target/debug/tmux-portfolio.json` by default. For a read-only installation directory, the service uses the user data directory, normally `~/.local/share/tmuxserver/`.
 
-When upgrading from tmuxserver, run the old `tmuxserver stop` command before opening the new version. The first launch imports existing policy, language and theme settings when creating the JSON file. Install the new `tmux-portfolio` Skill in Settings if you use agents. Stop the service before editing the file and restart it afterwards. Keep the file private because it contains redaction keywords.
+At launch, the desktop checks the service version and protocol capabilities. It upgrades an idle older service automatically and offers a safe restart for active sessions. **Settings → Background service → Restart background service** also works when versions match. Running tmux tasks and the MCP URL survive the restart. Agents must reconnect. See [Service upgrades and restarts](GUIDE.en.md#service-upgrades-and-restarts).
+
+When migrating from an unrecognized early tmuxserver release, run the old `tmuxserver stop` command before opening the new version. The first launch imports existing policy, language and theme settings when creating the JSON file. Install the new `tmux-portfolio` Skill in Settings if you use agents. Stop the service before editing the file and restart it afterwards. Keep the file private because it contains redaction keywords.
 
 ### Connect Claude Code, Codex, or another MCP client
 

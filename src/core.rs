@@ -210,6 +210,12 @@ pub enum Admin {
         readonly: bool,
         before: Vec<u32>,
     },
+    PrepareRestart {
+        #[serde(rename = "serviceId")]
+        service_id: String,
+        #[serde(rename = "idleOnly")]
+        idle_only: bool,
+    },
     Stop,
 }
 pub struct Core {
@@ -224,6 +230,7 @@ pub struct Core {
     requests: BTreeMap<String, Request>,
     transfers: Transfers,
     pub stopping: bool,
+    service_id: String,
     url: String,
 }
 impl Core {
@@ -267,6 +274,7 @@ impl Core {
             requests: BTreeMap::new(),
             transfers: Transfers::default(),
             stopping: false,
+            service_id: uid(),
             url,
         })
     }
@@ -1165,7 +1173,10 @@ impl Core {
                         "risk":r.verdict,"aiReviewState":r.ai,"args":r.preview(),"deadline":r.deadline,"workspace":self.sessions.get(r.session()).map(|s|&s.info().cwd)})
                 }).collect();
                 return Ok(
-                    json!({"url":self.url,"configPath":self.settings.path,"appearance":self.settings.appearance,"aiEnabled":self.policy.config.ai.enabled,"reviewMode":self.policy.config.review_mode,"sessions":sessions,"pending":pending,"agents":agents,"workspaces":self.db.workspaces()?}),
+                    json!({"serviceVersion":crate::service::VERSION, "serviceId":self.service_id,
+                        "protocolVersion":crate::service::PROTOCOL, "capabilities":crate::service::CAPABILITIES,
+                        "activeTransfers":self.transfers.active_count(),
+                        "url":self.url,"configPath":self.settings.path,"appearance":self.settings.appearance,"aiEnabled":self.policy.config.ai.enabled,"reviewMode":self.policy.config.review_mode,"sessions":sessions,"pending":pending,"agents":agents,"workspaces":self.db.workspaces()?}),
                 );
             }
             Admin::History => return self.db.history(None, None),
@@ -1208,6 +1219,26 @@ impl Core {
                     &s.clients.writers
                 };
                 return Ok(json!({"attached":clients.iter().any(|p|!before.contains(p))}));
+            }
+            Admin::PrepareRestart {
+                service_id,
+                idle_only,
+            } => {
+                // The same mutex serializes admission, transfers and this final check.
+                ensure!(service_id == self.service_id, "SERVICE_CHANGED");
+                ensure!(
+                    !self.requests.values().any(Request::pending)
+                        && self.transfers.active_count() == 0,
+                    "SERVICE_BUSY"
+                );
+                if idle_only {
+                    ensure!(
+                        self.sessions.is_empty() && self.agents.values().all(|a| a.disabled),
+                        "SERVICE_BUSY"
+                    );
+                }
+                self.stopping = true;
+                return Ok(json!({"sessions":self.sessions.keys().collect::<Vec<_>>()}));
             }
             Admin::Stop => {
                 self.stopping = true;

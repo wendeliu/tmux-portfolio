@@ -12,6 +12,7 @@ mod chrome;
 mod console;
 mod installer;
 mod preferences;
+mod service;
 #[cfg(target_os = "linux")]
 mod srpc;
 mod theme;
@@ -27,14 +28,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub fn run() -> Result<()> {
+pub fn run(state: Value, notice: Option<crate::service::Notice>) -> Result<()> {
     let root = directory(&std::env::current_dir()?)?;
-    let state = request(Admin::Status)?;
-    anyhow::ensure!(
-        state["configPath"].is_string(),
-        "Older service detected. Stop it with tmux-portfolio stop and reopen tmux portfolio."
-    );
-    let appearance: Appearance = serde_json::from_value(state["appearance"].clone())?;
+    let appearance: Appearance =
+        serde_json::from_value(state["appearance"].clone()).unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1040., 720.])
@@ -81,7 +78,8 @@ pub fn run() -> Result<()> {
                 tx,
                 rx,
                 last: None,
-                message: String::new(),
+                message: service::notice(notice, appearance.language),
+                service: Default::default(),
                 page: 0,
                 console: Default::default(),
                 installer: Default::default(),
@@ -100,6 +98,7 @@ struct App {
     root: String,
     state: Value,
     message: String,
+    service: service::Panel,
     last: Option<Instant>,
     page: usize,
     console: console::Console,
@@ -476,6 +475,9 @@ impl eframe::App for App {
         for msg in self.rx.try_iter() {
             self.message = msg
         }
+        if self.poll_restart(ctx) {
+            return;
+        }
         if self
             .last
             .is_none_or(|t| t.elapsed() >= Duration::from_millis(800))
@@ -483,7 +485,9 @@ impl eframe::App for App {
             match request(Admin::Status) {
                 Ok(v) => self.state = v,
                 Err(e) => {
-                    self.message = self.lang.error(&e);
+                    if !self.state.is_null() || self.message.is_empty() {
+                        self.message = self.lang.error(&e);
+                    }
                     self.state = Value::Null;
                 }
             }
@@ -504,6 +508,7 @@ impl eframe::App for App {
                     .inner_margin(if narrow { 14 } else { 22 }),
             )
             .show(ctx, |ui| {
+                self.version_warning(ui);
                 if !self.message.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button(lang.pick("关闭", "Dismiss")).clicked() {
@@ -568,6 +573,7 @@ impl eframe::App for App {
                         }
                     });
             });
+        self.restart_dialog(ctx);
         if self.page == 6 {
             self.installer.show(ctx, text(&state["url"]), self.lang);
         } else {

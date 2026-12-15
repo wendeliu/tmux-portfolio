@@ -18,7 +18,7 @@ struct Server {
     addr: String,
     sockets: Vec<String>,
 }
-fn start(dir: &tempfile::TempDir) -> (Child, String) {
+fn launcher(dir: &tempfile::TempDir) -> Command {
     let bin = dir.path().join("tmux-portfolio");
     if !bin.exists() && fs::hard_link(BIN, &bin).is_err() {
         assert!(Command::new("/usr/bin/cp")
@@ -28,12 +28,16 @@ fn start(dir: &tempfile::TempDir) -> (Child, String) {
             .unwrap()
             .success());
     }
-    let mut c = Command::new(bin)
-        .env_clear()
+    let mut cmd = Command::new(bin);
+    cmd.env_clear()
         .env("HOME", dir.path())
         .env("XDG_RUNTIME_DIR", dir.path())
         .env("XDG_DATA_HOME", dir.path())
-        .env("LANG", "C.UTF-8")
+        .env("LANG", "C.UTF-8");
+    cmd
+}
+fn start(dir: &tempfile::TempDir) -> (Child, String) {
+    let mut c = launcher(dir)
         .args(["serve", "--port", "0"])
         .stdout(Stdio::piped())
         .spawn()
@@ -806,6 +810,13 @@ fn transfer_resume_and_rollback() {
     let mut req = json!({"sessionId":id,"phase":"begin","path":"deep/path/file","purpose":"test","size":5,
         "sha256":format!("{:x}",Sha256::digest(b"hello")),"streams":2,"mode":416});
     let task = a.approved(&mut s, "fs.upload", req.clone());
+    let state = s.status();
+    assert_eq!(state["activeTransfers"], 1);
+    assert_eq!(
+        s.admin(json!({"action":"prepareRestart","serviceId":state["serviceId"],"idleOnly":false}))
+            ["error"],
+        "SERVICE_BUSY"
+    );
     let chunk = |task: &Value, offset: u32, bytes: &str| json!({"sessionId":id,"taskId":task["taskId"],"phase":"chunk","offset":offset,"contentBase64":bytes});
     assert_eq!(a.call("fs.upload", chunk(&task, 2, "bGxv"))["offset"], 0);
     let state = a.call(
@@ -1616,4 +1627,70 @@ fn ai_reviews_admission_critical_input_and_file_operations_but_never_blacklists(
         "completed",
     );
     assert!(!s.dir.path().join("new-dir").exists());
+}
+
+#[test]
+#[ignore]
+fn restart_checks_instance_and_activity_before_releasing_live_terminals() {
+    let mut s = Server::new();
+    let state = s.status();
+    assert_eq!(state["serviceVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(state["protocolVersion"], 1);
+    assert!(state["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("restart.guarded")));
+    let mut restart = json!({"action":"prepareRestart","serviceId":"stale","idleOnly":true});
+    assert_eq!(s.admin(restart.clone())["error"], "SERVICE_CHANGED");
+    restart["serviceId"] = state["serviceId"].clone();
+    let agent = Agent::new(&s);
+    agent.call("relay.status", json!({}));
+    assert_eq!(s.admin(restart.clone())["error"], "SERVICE_BUSY");
+    let pending = agent.call(
+        "shell.open",
+        json!({"workspace":s.dir.path(),"purpose":"recover"}),
+    );
+    restart["idleOnly"] = json!(false);
+    assert_eq!(s.admin(restart.clone())["error"], "SERVICE_BUSY");
+    s.decide(&pending["requestId"], true);
+    let id = agent.status(&pending["requestId"])["sessionId"].clone();
+    let before = s.remember(&id);
+    assert!(before["socket"].is_string());
+    restart["idleOnly"] = json!(true);
+    assert_eq!(s.admin(restart.clone())["error"], "SERVICE_BUSY");
+    restart["idleOnly"] = json!(false);
+    let mut replacement = launcher(&s.dir)
+        .args(["serve", "--background", "--resume"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(replacement.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(s.admin(restart)["result"]["sessions"], json!([id]));
+    let resume = json!({"config":state["configPath"],"port":s.addr.split(':').next_back().unwrap().parse::<u16>().unwrap()});
+    serde_json::to_writer(replacement.stdin.take().unwrap(), &resume).unwrap();
+    assert!(s.child.wait().unwrap().success());
+    s.child = replacement;
+    for _ in 0..100 {
+        if s.dir.path().join("tmuxserver/admin.sock").exists() {
+            break;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    let after = s.status();
+    assert_eq!(after["configPath"], state["configPath"]);
+    assert_eq!(after["url"], state["url"]);
+    assert_ne!(after["serviceId"], state["serviceId"]);
+    assert_eq!(after["sessions"][0]["sessionId"], id);
+    assert_eq!(after["agents"], json!([]));
+    assert_eq!(s.remember(&id)["socket"], before["socket"]);
+    s.admin(json!({"action":"close","id":id}));
+    let ack =
+        s.admin(json!({"action":"prepareRestart","serviceId":after["serviceId"],"idleOnly":true}));
+    assert_eq!(ack["result"]["sessions"], json!([]));
+    assert!(s.child.wait().unwrap().success());
 }
