@@ -6,7 +6,7 @@
 >
 > Thanks to Bruno Meilick and the [tmux-mcp-rs](https://github.com/bnomei/tmux-mcp) contributors. Their Rust library powers session management and tmux integration in tmux portfolio.
 
-[中文](#中文) · [English](#english) · **[中文图文教程](GUIDE.zh-CN.md)** · **[Illustrated English guide](GUIDE.en.md)** · [MIT License](LICENSE)
+[中文](#中文) · [English](#english) · **[中文图文教程](GUIDE.zh-CN.md)** · **[Illustrated English guide](GUIDE.en.md)** · [S-RPC/1](S-RPC-v1.md) · [Related projects](#related-projects) · [Attribution](#attribution) · [MIT License](LICENSE)
 
 ## 中文
 
@@ -38,6 +38,20 @@ tmux portfolio 在 Agent 和 tmux 之间提供本机 MCP 服务。**输出脱密
 对常用命令，你可以设置白名单和命令模板，也可以在「设置 → AI 审核 API → 配置 API」选择「本机」或「外部 HTTPS」，让模型批准或拒绝所有待批请求，包括严重风险操作。黑名单始终优先拦截。[先测试接口，再按 Agent 设置审核要求](GUIDE.zh-CN.md#ai-模型审核)。
 
 Bash 使用当前系统账号的权限。审批时请检查命令实际访问的路径和外部服务，尤其是会读取文件或向外发送数据的命令。
+
+### S-RPC 协议与 SSH 终端复用
+
+**S-RPC（SSH Remote Procedure Call）** 让受信任的本机程序通过一次人工建立的 SSH 登录持续收发数据。Linux 桌面版已支持将独立的 tmux 窗格交给一个程序独占使用，Rust 客户端可通过 `send` 和 `recv` 读写字节流。
+
+1. 在「设置 → S-RPC · 受信任程序」选择客户端，打开登录终端。
+2. 手动登录目标主机，按 `Ctrl+b` 再按 `d` 分离。核对客户端的 SHA-256 后，点击「仅授权这一次」。
+3. 客户端退出、关闭管理窗口或点击「断开并结束登录」都会结束这次专用会话。
+
+**授权范围**　程序可直接读写该终端。tmux portfolio 不对这条数据流逐条审批、脱密或录制。MCP Agent 无法申请这条通道，原有审批和脱密策略继续生效。
+
+**S-RPC/1 多路协议仍处于草案阶段。** 草案定义了如何在同一次登录上并发使用多个通道。关闭单个通道后，其余通道继续工作。每个方向独立计量接收窗口和累计确认值，慢通道耗尽额度时，其他通道和心跳仍可传输。底层连接断开后需重新授权，未确认的操作不会自动重放。
+
+[本地接入与回环测试](S-RPC.md) · [协议规范](S-RPC-v1.md) · [接口契约](S-RPC-v1.md#api) · [互操作测试向量](S-RPC-v1.md#example)
 
 ### 快速开始
 
@@ -113,6 +127,20 @@ tmux portfolio provides a local Model Context Protocol (MCP) service between age
 For recurring tasks, configure allowlists and command templates. To let a model approve or reject all pending requests, including critical actions, open **Settings → AI review API → Configure API** and select **Local** or **External HTTPS**. Blocklists always take priority. [Test the endpoint and set instructions for each agent](GUIDE.en.md#ai-review).
 
 Bash runs with your operating system account’s permissions. When reviewing a command, check which paths and external services it accesses, especially when it reads files or sends data elsewhere.
+
+### S-RPC and SSH terminal reuse
+
+**S-RPC (SSH Remote Procedure Call)** lets a trusted local program exchange data over an SSH session you establish manually. The Linux desktop can hand a dedicated tmux pane to one program for exclusive use. Rust clients can read and write the byte stream with `recv` and `send`.
+
+1. In **Settings → S-RPC · Trusted program**, select the client and open the login terminal.
+2. Log in to the target host, then press `Ctrl+b` followed by `d` to detach. Verify the client's SHA-256 digest and select **Authorize once**.
+3. To end the dedicated session, select **End login**, exit the client or close the management window.
+
+**Access scope.** The program has direct access to the terminal. tmux portfolio applies no per-message review, redaction or recording to this stream. MCP agents cannot request this channel and remain subject to their existing review and redaction policies.
+
+**S-RPC/1 multiplexing is still a draft.** The draft defines how multiple channels can share one login. Closing one channel leaves the others running. Each direction of each channel has its own receive window and cumulative acknowledgements, so a stalled channel leaves room for other traffic and heartbeats. A lost connection requires fresh authorization. Unconfirmed operations are never replayed automatically.
+
+[Local integration and echo test](S-RPC.md#english) · [Protocol abstract](S-RPC-v1.md#english) · [API contract](S-RPC-v1.md#api) · [Wire test vector](S-RPC-v1.md#example)
 
 ### Quick start
 
@@ -192,8 +220,24 @@ cargo run --locked --example package
 (cd release && sha256sum -c SHA256SUMS)
 ```
 
+## Related projects
+
+| 项目 · Project | 与 tmux portfolio 的关系 | How it relates to tmux portfolio |
+| --- | --- | --- |
+| [TraceQt](https://github.com/wendeliu/TraceQT) | 图形化调试器，可通过 tmux portfolio 的 MCP 接口复用手动登录的 SSH 会话，在远端浏览源码、构建和调试程序。 | A graphical debugger that uses tmux portfolio’s MCP interface to browse source files, build and debug programs over a manually established SSH session. |
+| [tmux](https://github.com/tmux/tmux) | 托管终端会话，支持分离和重新连接 | Keeps terminal sessions running across detach and reattach. |
+| [tmux-mcp-rs](https://github.com/bnomei/tmux-mcp) | 提供管理会话和操作 tmux 的 Rust 库 | Provides the Rust library for managing sessions and interacting with tmux. |
+| [MCP Rust SDK (rmcp)](https://github.com/modelcontextprotocol/rust-sdk) | 通过 Streamable HTTP 向 Agent 提供 MCP 工具 | Serves MCP tools to agents over Streamable HTTP. |
+| [egui / eframe](https://github.com/emilk/egui) | 构建原生桌面管理界面 | Powers the native desktop interface. |
+
+## Attribution
+
+本项目基于 Bruno Meilick 和贡献者开发的 **tmux-mcp-rs 0.6.0** 构建终端内核。仓库收录了[适配后的 Rust 库及改动说明](vendor/tmux-mcp/README.md)，并保留[原始版权声明和 MIT 许可证](vendor/tmux-mcp/LICENSE)。发行包的文档目录中还包含第三方依赖清单 `THIRD-PARTY.txt` 和许可文件目录 `licenses/`。
+
+The terminal core uses an [adapted copy of the tmux-mcp-rs 0.6.0 Rust library](vendor/tmux-mcp/README.md) by Bruno Meilick and contributors. It retains the [original copyright notice and MIT license](vendor/tmux-mcp/LICENSE). Release packages include a dependency list in `THIRD-PARTY.txt` and license files in `licenses/` under the documentation directory.
+
 ## License
 
-tmux portfolio 采用 [MIT 许可证](LICENSE)。项目使用的 [tmux-mcp-rs 0.6.0](vendor/tmux-mcp/README.md) 保留 [Bruno Meilick 的版权声明和 MIT 许可证](vendor/tmux-mcp/LICENSE)。
+tmux portfolio 采用 [MIT 许可证](LICENSE)。
 
-tmux portfolio is released under the [MIT License](LICENSE). The bundled [tmux-mcp-rs 0.6.0](vendor/tmux-mcp/README.md) retains [Bruno Meilick’s copyright notice and MIT license](vendor/tmux-mcp/LICENSE).
+tmux portfolio is released under the [MIT License](LICENSE).
