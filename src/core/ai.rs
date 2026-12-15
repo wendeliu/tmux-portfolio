@@ -97,11 +97,7 @@ impl Core {
 
     pub(super) fn enqueue(&mut self, id: &str) {
         let req = self.requests.get_mut(id).unwrap();
-        if !self.policy.config.ai.enabled
-            || req.verdict.level == Level::Critical
-            || req.verdict.decision != "pending"
-            || !(req.tool == "shell.exec" || req.tool == "shell.send" && req.args["raw"] == false)
-        {
+        if !self.policy.config.ai.enabled || req.verdict.decision != "pending" || !req.pending() {
             return;
         }
         if self.ai.open(&req.agent) || !self.agents.get(&req.agent).is_some_and(|a| a.ai_enabled) {
@@ -127,20 +123,50 @@ impl Core {
         self.policy.output(root, &reviewer::redact_key(value, key))
     }
 
+    // Admission requests have no owned session yet. Never reveal another
+    // connection's terminal or a personal terminal to the review service.
+    fn review_target<'a>(&'a self, req: &'a Request) -> Option<(&'a str, &'a str)> {
+        self.active(&req.agent).ok()?;
+        if req.tool == "shell.open" {
+            return Some((
+                requested_workspace(&req.args).ok()?,
+                req.args["alias"].as_str().unwrap_or(""),
+            ));
+        }
+        let session = if req.tool == "shell.attach" {
+            self.sessions
+                .get(req.session())
+                .filter(|s| !s.record.personal && s.owner.is_none())?
+        } else {
+            self.owned(&req.agent, req.session()).ok()?
+        };
+        Some((&session.info().cwd, &session.info().title))
+    }
+
+    fn review_operation(&self, req: &Request, root: &str) -> String {
+        match req.tool.as_str() {
+            "shell.open" | "shell.attach" => {
+                format!("{} {}", req.tool, self.review_text(root, root))
+            }
+            "shell.raw" => "shell.raw on".to_owned(),
+            _ => self.review_text(root, &command_text(&req.tool, &req.args)),
+        }
+    }
+
     fn queue_row(&self, entry: &Entry) -> Option<Value> {
         let req = self.requests.get(&entry.id).filter(|r| r.pending())?;
-        let info = self.sessions.get(&entry.session)?.info();
+        let (root, alias) = self.review_target(req)?;
         let summary = |s: &str| {
-            self.review_text(&info.cwd, s)
+            self.review_text(root, s)
                 .chars()
                 .take(240)
                 .collect::<String>()
         };
         Some(
             json!({"requestId":entry.id,"sessionId":entry.session,"agent":entry.agent,
-            "alias":info.title,"state":req.ai,"attempt":entry.attempt,
+            "alias":summary(alias),"tool":req.tool,"state":req.ai,"attempt":entry.attempt,
             "maxAttempts":self.policy.config.ai.retry_count + 1,"enqueuedAt":entry.enqueued_at,
-            "command":summary(&command_text(&req.tool,&req.args)),
+            "command":self.review_operation(req,root).chars().take(240).collect::<String>(),
             "purpose":summary(text(&req.args,"purpose").unwrap_or("")),
             "riskLevel":req.verdict.level,"riskScore":req.verdict.score}),
         )
@@ -158,7 +184,7 @@ impl Core {
         cfg.validate()?;
         let saved = self.model_key_for(&cfg, update)?;
         let key = self.settings.effective_key(&cfg.api_url, &saved).to_owned();
-        let payload = json!({"command":"echo ai-review-connectivity-test",
+        let payload = json!({"tool":"shell.exec","command":"echo ai-review-connectivity-test",
             "purpose":"Verify the model endpoint without executing a command",
             "risk":{"level":"low","score":5,"reasons":["test"]},"history":[]});
         let call = Call::start(cfg, key, payload);
@@ -230,8 +256,10 @@ impl Core {
             .map(|(id,a)| {
                 json!({"id":id,"name":a.name,"enabled":a.ai_enabled,"requirements":a.ai_requirements})
             }).collect();
+        let (origin, external) = reviewer::destination(&self.policy.config.ai.api_url)?;
         Ok(
             json!({"enabled":self.policy.config.ai.enabled,"agents":agents,
+            "endpointOrigin":reviewer::redact_key(&origin,self.review_key()),"external":external,
             "usingEnvironmentKey":self.settings.model_api_key.is_empty() && !self.review_key().is_empty(),
             "credentialConfigured":!self.settings.model_api_key.is_empty(),
             "circuitOpen":self.ai.circuits.values().any(|c| c.opened_at.is_some()),
@@ -247,6 +275,7 @@ impl Core {
         detail["attemptId"] = json!(format!("{}-{}", entry.id, entry.attempt));
         detail["attempt"] = json!(entry.attempt);
         if let Some(req) = self.requests.get(&entry.id) {
+            detail["tool"] = json!(req.tool);
             detail["riskLevel"] = json!(req.verdict.level);
             detail["riskScore"] = json!(req.verdict.score);
         }
@@ -285,21 +314,24 @@ impl Core {
         let (result, mut detail) = job.task.report().await;
         if let Some(approve) = result.decision {
             self.ai.circuits.remove(&entry.agent);
-            let root = self
-                .sessions
-                .get(&entry.session)
-                .map_or("", |s| s.info().cwd.as_str());
+            let req = &self.requests[&entry.id];
+            let Some((root, _)) = self.review_target(req) else {
+                return self.skip_ai(entry, "NOT_AVAILABLE");
+            };
+            let admission = req.admission();
             let reason = self.review_text(root, &result.reason);
             detail["decision"] = json!(if approve { "approve" } else { "reject" });
             detail["reason"] = json!(reason);
             self.audit_ai("ai_decision", entry, detail)?;
-            if let Err(e) = self.writable(&entry.agent, &entry.session).await {
-                let code = if e.to_string() == "SESSION_EXCLUSIVE" {
-                    "SESSION_EXCLUSIVE"
-                } else {
-                    "NOT_AVAILABLE"
-                };
-                return self.skip_ai(entry, code);
+            if !admission {
+                if let Err(e) = self.writable(&entry.agent, &entry.session).await {
+                    let code = if e.to_string() == "SESSION_EXCLUSIVE" {
+                        "SESSION_EXCLUSIVE"
+                    } else {
+                        "NOT_AVAILABLE"
+                    };
+                    return self.skip_ai(entry, code);
+                }
             }
             self.expire()?;
             if !self.pending_entry(entry) {
@@ -397,18 +429,14 @@ impl Core {
                 continue;
             }
             let req = &self.requests[&entry.id];
-            let Some(session) = self.sessions.get(req.session()) else {
-                self.skip_ai(&entry, "SESSION_GONE")?;
+            let Some((root, alias)) = self.review_target(req) else {
+                self.skip_ai(&entry, "NOT_AVAILABLE")?;
                 continue;
             };
             let Some(agent) = self.agents.get(&entry.agent).filter(|a| a.ai_enabled) else {
                 self.skip_ai(&entry, "AGENT_POLICY_CHANGED")?;
                 continue;
             };
-            if self.owned(&entry.agent, &entry.session).is_err() {
-                self.skip_ai(&entry, "NOT_AVAILABLE")?;
-                continue;
-            }
             let mut cfg = self.policy.config.ai.clone();
             self.resolve_model(&mut cfg);
             let custom = !agent.ai_requirements.is_empty();
@@ -416,10 +444,12 @@ impl Core {
                 cfg.requirements.clone_from(&agent.ai_requirements);
             }
             let key = self.review_key().to_owned();
-            let root = &session.info().cwd;
-            let mut history =
+            let mut history = if req.admission() {
+                Vec::new()
+            } else {
                 self.db
-                    .review_context(&entry.session, &entry.agent, cfg.history_count)?;
+                    .review_context(&entry.session, &entry.agent, cfg.history_count)?
+            };
             for row in &mut history {
                 *row = json!({"command":self.review_text(root,text(row,"command").unwrap_or("")),
                     "purpose":self.review_text(root,text(row,"purpose").unwrap_or("")),
@@ -431,9 +461,39 @@ impl Core {
                 .iter()
                 .map(|r| self.review_text(root, r))
                 .collect();
-            let payload = json!({"command":self.review_text(root,&command_text(&req.tool,&req.args)),
+            let mut payload = json!({"tool":req.tool,"command":self.review_operation(req,root),
                 "purpose":self.review_text(root,text(&req.args,"purpose")?),
                 "risk":{"level":req.verdict.level,"score":req.verdict.score,"reasons":reasons},"history":history});
+            // Only allow reviewed metadata through. Never forward arbitrary arguments,
+            // file content, task IDs, session IDs or terminal output.
+            if req.admission() {
+                payload["workspace"] = json!(self.review_text(root, root));
+                payload["alias"] = json!(self.review_text(root, alias));
+            } else if req.tool.starts_with("fs.") {
+                payload["workspace"] = json!(self.review_text(root, root));
+                payload["path"] = json!(self.review_text(root, text(&req.args, "path")?));
+                for field in ["overwrite", "recursive", "size", "mode", "maxBytes"] {
+                    let v = &req.args[field];
+                    if v.is_boolean() || v.is_u64() {
+                        payload[field] = v.clone();
+                    }
+                }
+                if let Some(data) = req.args["contentBase64"].as_str() {
+                    payload["base64Length"] = json!(data.len());
+                }
+            } else if req.tool == "shell.send" {
+                payload["raw"] = json!(req.args["raw"] == true);
+                if req.args["raw"] == true {
+                    let controls: Vec<_> = req.args["data"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .filter(|c| c.is_control())
+                        .map(|c| c as u32)
+                        .collect();
+                    payload["controlCodes"] = json!(controls);
+                }
+            }
             self.audit_ai(
                 "ai_started",
                 &entry,

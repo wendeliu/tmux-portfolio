@@ -96,6 +96,9 @@ impl Request {
     fn pending(&self) -> bool {
         self.outcome["status"] == "pending"
     }
+    fn admission(&self) -> bool {
+        matches!(self.tool.as_str(), "shell.open" | "shell.attach")
+    }
     fn session(&self) -> &str {
         self.args["sessionId"].as_str().unwrap_or("")
     }
@@ -572,12 +575,19 @@ impl Core {
                 && self.requests.len() < 1024,
             "QUEUE_FULL"
         );
-        let root = args["sessionId"]
-            .as_str()
-            .and_then(|id| self.sessions.get(id))
-            .filter(|s| s.owner.as_deref() == Some(agent))
-            .map(|s| s.info().cwd.clone())
-            .unwrap_or_default();
+        let root = if tool == "shell.open" {
+            requested_workspace(&args)?.to_owned()
+        } else {
+            args["sessionId"]
+                .as_str()
+                .and_then(|id| self.sessions.get(id))
+                .filter(|s| {
+                    s.owner.as_deref() == Some(agent)
+                        || (tool == "shell.attach" && !s.record.personal && s.owner.is_none())
+                })
+                .map(|s| s.info().cwd.clone())
+                .unwrap_or_default()
+        };
         let verdict = self.policy.assess(&root, tool, &args)?;
         let id = uid();
         let ttl = self.policy.config.approval_timeout_sec;
@@ -599,10 +609,10 @@ impl Core {
             agent,
             r.session(),
             json!({"requestId":id,"tool":tool,"purpose":name,
-            "workspace":r.args["workspace"],"risk":v}),
+            "workspace":r.args["workspace"].as_str().map(|w|self.policy.output(&root,w)),"risk":v}),
         )?;
         let cmd = command_text(tool, &r.args);
-        if !matches!(tool, "shell.open" | "shell.attach") {
+        if !r.admission() {
             self.db.command(&id,agent,r.session(),json!({"command":self.policy.output(&root,&cmd),"purpose":name,
                 "riskLevel":v.level,"riskScore":v.score,"riskReasons":v.reasons,"reviewMode":self.policy.config.mode(&root),
                 "channel":tool,"status":"pending"}))?;
@@ -663,19 +673,14 @@ impl Core {
             .context("NOT_PENDING")?
             .clone();
         self.active(&r.agent)?;
-        ensure!(
-            source == "human"
-                || !matches!(
-                    r.tool.as_str(),
-                    "shell.open" | "shell.attach" | "fs.upload" | "fs.download"
-                ),
-            "HUMAN_REQUIRED"
-        );
-        let workspace = self
-            .sessions
-            .get(r.session())
-            .map(|s| s.info().cwd.as_str())
-            .unwrap_or("");
+        ensure!(r.verdict.decision != "deny", "BLACKLISTED");
+        let workspace = if r.tool == "shell.open" {
+            requested_workspace(&r.args)?
+        } else {
+            self.sessions
+                .get(r.session())
+                .map_or("", |s| s.info().cwd.as_str())
+        };
         let reason = self.policy.output(workspace, reason);
         self.db.audit(
             if approve { "approved" } else { "denied" },
@@ -1160,7 +1165,7 @@ impl Core {
                         "risk":r.verdict,"aiReviewState":r.ai,"args":r.preview(),"deadline":r.deadline,"workspace":self.sessions.get(r.session()).map(|s|&s.info().cwd)})
                 }).collect();
                 return Ok(
-                    json!({"url":self.url,"configPath":self.settings.path,"appearance":self.settings.appearance,"reviewMode":self.policy.config.review_mode,"sessions":sessions,"pending":pending,"agents":agents,"workspaces":self.db.workspaces()?}),
+                    json!({"url":self.url,"configPath":self.settings.path,"appearance":self.settings.appearance,"aiEnabled":self.policy.config.ai.enabled,"reviewMode":self.policy.config.review_mode,"sessions":sessions,"pending":pending,"agents":agents,"workspaces":self.db.workspaces()?}),
                 );
             }
             Admin::History => return self.db.history(None, None),

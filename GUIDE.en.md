@@ -116,7 +116,7 @@ Replace `/work/demo` with the absolute path of your practice directory before se
 
 Open **Approvals**. Check the tool, purpose, client, workspace and countdown. Client names are self-reported. Verify the path on the card matches your practice directory. Reject an unexpected path and explain why.
 
-Click **Approve and create Bash** inside the request card. The `critical 100` rating on a creation request signals mandatory human approval. The default deadline is 120 seconds. Check the new agent card in **Terminals** against the agent's report.
+Click **Approve and create Bash** inside the request card. The `critical 100` rating on a creation request indicates critical risk. You approve requests by default. An enabled AI reviewer can also decide them. The default deadline is 120 seconds. Check the new agent card in **Terminals** against the agent's report.
 
 ### Review one command
 
@@ -187,7 +187,7 @@ Every `shell.open` requires a purpose and a canonical absolute workspace path. B
 - Poll the original request every second or two while `pending`. Use `cancel:true` to cancel a pending request. The `approved` receipt confirms that tmux received the input.
 - Read the screen with `shell.capture` or consume new complete lines with `shell.recv`. The latter accepts `waitMs` up to 60,000 milliseconds. Use the output and prompt to judge progress. Check which program is accepting input before sending another command.
 - For a denial, expiry, revocation, cancellation, takeover, policy change or failure, stop and check what happened before proposing another action.
-- To resume an owned session, pass the ID or alias to `shell.attach`. After loss of the logical connection, revocation or service restart, request reassignment with `{"sessionId":"S-BUILD","recover":true,"purpose":"Continue the tests"}`. The operator must approve it. Personal sessions stay personal.
+- To resume an owned session, pass the ID or alias to `shell.attach`. After loss of the logical connection, revocation or service restart, request reassignment with `{"sessionId":"S-BUILD","recover":true,"purpose":"Continue the tests"}`. You or the configured AI reviewer can approve it. Personal sessions stay personal.
 - Normal `shell.send` buffers input until a newline. Raw mode uses `shell.raw` with `on:true` and a purpose. Use `on:false` to leave it. Raw input can interact with a program whose command boundaries are unclear. `SIGINT` interrupts, `EOF` ends input, and `SIGTERM` or `SIGHUP` end the session.
 
 ## File transfers
@@ -219,7 +219,7 @@ Preview runs enabled draft rules in the window without executing a command, cont
 
 Type `pwd` into **Simulate saved policy** and click **Evaluate only**. Inspect `decision`, `level` and `reasons`. The simulator checks the last saved policy. Redaction preview uses the draft.
 
-- **Service** starts in manual mode. Assisted mode (`semi`) allows eligible low-risk or allowlisted actions. Automatic mode (`auto`) permits eligible non-critical actions. Built-in hard blocks still apply. New sessions always need human approval.
+- **Service** starts in manual mode. Assisted mode (`semi`) allows eligible low-risk or allowlisted actions. Automatic mode (`auto`) permits eligible non-critical actions. Built-in hard blocks still apply. New sessions always require approval, which an enabled AI reviewer can provide.
 - **Scoring**, **Risk & lists** and **Templates** control thresholds, matching rules and reusable actions. Built-in risk rules are active by default. Import them to edit. The low-risk allowlist is a separate import. Match types include exact text, prefixes and Rust regular expressions.
 - **Workspace** can override review mode and set `deniedTools`. Defaults allow eight sessions, 120 seconds for a decision and no idle reaping. An enabled idle timeout applies to idle agent terminals without clients or active jobs. Output recording starts enabled.
 - `directSendMode` defaults to `require`. Only explicitly enabled direct-input templates can exempt matching raw input. Transfer review accepts `require` or `deny`. Optional reuse of recent approvals starts disabled. When enabled, its default window is five minutes for the same eligible command in the same session.
@@ -237,14 +237,19 @@ tmux-portfolio simulate 'pwd' --workspace .
 
 ![AI review settings with model endpoint, API key, test action, per-agent settings and live queue](preview/api-en.png)
 
-1. Open **Settings → AI review API → Configure API**. Enter the full endpoint and model. Choose `openai-chat`, `anthropic-messages` or `custom-json`. Use HTTPS for remote services. Local HTTP supports `127.0.0.1`, `localhost` and `[::1]`. Enter the final URL because the client does not follow redirects.
-2. Enter a **Model API key** if needed. OpenAI and custom requests use Bearer authentication. Anthropic uses `x-api-key`. A blank model field uses `AI_REVIEW_MODEL` from the service environment. Keep credentials out of URLs, model names and instructions. Agents still need your approval to create a terminal.
+1. Open **Settings → AI review API → Configure API** and select a model service.
+   - For **External HTTPS**, enter the provider’s full request URL and model ID. An OpenAI Chat Completions endpoint might look like `https://review.example.com/v1/chat/completions`. Replace the example host and path, then check the destination displayed in the form. The client verifies the certificate and hostname and does not follow redirects.
+   - For **Local**, use HTTPS or connect over HTTP to `127.0.0.1`, `localhost` or `[::1]`.
+   - Choose the format your service accepts from `openai-chat`, `anthropic-messages` and `custom-json`.
+2. Enter a **Model API key** if needed. Editing the URL clears any unsaved key. If the previous endpoint has a saved key, enter the new key or select **Clear saved key**. OpenAI and custom requests use Bearer authentication. Anthropic uses `x-api-key`. A blank model field uses `AI_REVIEW_MODEL` from the service environment. Keep credentials out of URLs, model names and instructions.
 3. Expand **Review instructions, timeout and retries**. For example, ask the model to approve only read-only checks relevant to the task. Set history to 0 to omit previous commands. Choose **Test current settings** before saving or enabling. The test sends a sample command without executing it. The result updates automatically with HTTP status, elapsed time and decision. If the endpoint responds without a usable decision, check the format and ask for JSON such as `{"decision":"reject","reason":"Purpose is unclear"}`.
 4. Select **Enabled**, then **Save AI settings** and confirm. Current AI reviews return to manual review. New requests use the saved settings. Under **Per-agent review**, disable AI for a connection or replace the global instructions. Leave instructions blank to inherit them. Overrides expire on disconnect. A new connection with the same name inherits the global settings.
-5. Expand **Live review queue** to see commands, purpose, risk and attempts. Manual decisions take priority. Late results cannot authorize expired requests or revoked sessions. Open **AI review history** and filter by terminal, risk level or a value such as `approve`, `reject` or `ai_error`. Expand an event for details.
+5. Expand **Live review queue** to see the tool, action, purpose, risk and attempts. Manual decisions take priority. Late results cannot authorize expired requests or revoked sessions. Open **AI review history** and filter by terminal, risk level or a value such as `approve`, `reject` or `ai_error`. Expand an event for details.
 6. Timeouts, connection failures and invalid decisions trigger retries. Repeated failures pause AI review for the affected connection. Check the error, test the endpoint and use **Circuit status** to reset one or all connections. Requests already returned to manual review still require your decision.
 
-**Data sent to the model**. Review starts disabled. Eligible requests are pending, non-critical `shell.exec` commands and ordinary `shell.send` input. The endpoint receives your instructions, filtered command, purpose, risk and the selected command history for that connection and terminal. History excludes terminal output. Verify redaction rules before choosing a trusted remote provider. Session creation, reassignment and chunked transfers require a person.
+**Review scope**. AI review starts disabled. When enabled, a local model or external HTTPS service can approve or reject any pending request. This includes terminal creation and recovery, critical commands, raw mode, input, signals, file reads and writes, overwrites, recursive deletion and chunked transfers. Blocklists and policy denials take priority. Actions already allowed by policy skip review. An approved download gives the agent the original bytes. Specify permitted workspaces and files in your review instructions.
+
+**Data sent to the model**. The endpoint receives your instructions, tool name, filtered action, purpose, risk and relevant options. Terminal access requests include the workspace and alias without history. File requests include the workspace, path and options such as overwrite and recursive deletion. History is limited to this connection and terminal and excludes blocked requests. File contents and terminal output are excluded. Verify redaction rules before selecting a trusted remote provider.
 
 **Keys and migration**. Saved credentials use AES-256-GCM. The JSON file holds `modelApiKeyEncrypted` and the private data directory holds `ai-review.key`. Enter a new key or select **Clear saved key** when changing endpoints. When no key is saved, the service can use `AI_REVIEW_API_KEY` for the endpoint configured at startup. Clear the saved key before moving your settings to another device and re-enter it there. If a missing decryption file prevents startup, remove the `modelApiKeyEncrypted` field with the service stopped, then restart and enter the key again. Existing `tmux-profolio.json` files remain active when the new filename is absent in the same directory.
 

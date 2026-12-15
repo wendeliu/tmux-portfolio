@@ -44,8 +44,8 @@ pub fn router(core: Shared, port: u16) -> Router {
 
 const TOOLS:&[(&str,&str,&str)]=&[
     ("relay.help","Agent manual available before approval. Pass {} for quick start or set exactly one field: topic (approval, terminal, files, errors), tool (e.g. shell.exec), error (e.g. SESSION_EXCLUSIVE).","topic? tool? error?"),
-    ("shell.open","Request a Bash terminal with purpose and an absolute workspace path. Reuse only matches this workspace. New terminals require human approval. Poll relay.status.","purpose workspace alias? reuse? requestId? cols? rows? mode?"),
-    ("shell.attach","Reconnect an owned terminal by alias or sessionId. Set recover=true with sessionId and purpose to request manual reassignment.","sessionId? alias? recover? purpose?"),
+    ("shell.open","Request a Bash terminal with purpose and an absolute workspace path. Reuse only matches this workspace. New terminals require approval by a human or the configured AI reviewer. Poll relay.status.","purpose workspace alias? reuse? requestId? cols? rows? mode?"),
+    ("shell.attach","Reconnect an owned terminal by alias or sessionId. Set recover=true with sessionId and purpose to request reassignment.","sessionId? alias? recover? purpose?"),
     ("shell.list_sessions","List owned terminals.",""),
     ("shell.close","End an owned terminal and its tasks.","sessionId"),
     ("shell.exec","Submit command text and Enter to the terminal after review. Approval confirms input only. Read shell.capture or shell.recv to determine the result.","sessionId command purpose requestId?"),
@@ -187,7 +187,7 @@ impl ServerHandler for Handler {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).with_title(crate::NAME))
-            .with_instructions(r#"Call relay.help with {} anytime for the Agent manual, {"tool":"shell.exec"} for examples or {"error":"SESSION_EXCLUSIVE"} for fixes. Local tmux. shell.open requires purpose and workspace (absolute project directory on the server). Ask the user if the project path is unknown. Every creation needs operator approval. Commands follow the configured policy. For pending results call relay.status with requestId on this same MCP session. After approval read shell.capture or shell.recv to determine command results. Never resubmit to poll."#)
+            .with_instructions(r#"Call relay.help with {} anytime for the Agent manual, {"tool":"shell.exec"} for examples or {"error":"SESSION_EXCLUSIVE"} for fixes. Local tmux. shell.open requires purpose and workspace (absolute project directory on the server). Ask the user if the project path is unknown. Every creation requires approval. The configured AI reviewer can decide any pending request. Blocked requests are never sent for approval. Commands follow the configured policy. For pending results call relay.status with requestId on this same MCP session. After approval read shell.capture or shell.recv to determine command results. Never resubmit to poll."#)
     }
     async fn list_tools(
         &self,

@@ -243,7 +243,7 @@ impl Verdict {
         Self::new(100, Level::Critical, "deny", reason)
     }
     pub fn admission() -> Self {
-        Self::new(100, Level::Critical, "pending", "本机用户逐次确认")
+        Self::new(100, Level::Critical, "pending", "需要逐次审批")
     }
 }
 fn applies(ids: &[String], root: &str) -> bool {
@@ -503,11 +503,25 @@ impl Policy {
         json!({"count":values.len(),"templates":values})
     }
     pub fn assess(&self, root: &str, tool: &str, a: &Value) -> Result<Verdict> {
-        if matches!(tool, "shell.open" | "shell.attach" | "shell.signal") {
-            return Ok(Verdict::admission());
-        }
         if !self.config.allowed(root, tool) {
             return Ok(Verdict::denied("工作区禁止此操作"));
+        }
+        if matches!(
+            tool,
+            "shell.open" | "shell.attach" | "shell.signal" | "shell.raw"
+        ) {
+            let operation = match tool {
+                "shell.open" | "shell.attach" => format!("{tool} {root}"),
+                "shell.signal" => format!("{tool} {}", a["signal"].as_str().unwrap_or_default()),
+                _ => tool.to_owned(),
+            };
+            let verdict = self.score(root, &operation, None);
+            if verdict.decision == "deny" {
+                return Ok(verdict);
+            }
+            if tool != "shell.raw" {
+                return Ok(Verdict::admission());
+            }
         }
         if tool == "shell.raw" || a["raw"] == true {
             let mode = self.config.direct_send_mode.as_str();
@@ -519,6 +533,11 @@ impl Policy {
             }
             let input = a["data"].as_str().unwrap_or_default();
             let normalized = input.replace("\r\n", "\n");
+            // Raw mode and direct-send templates must not bypass command denials.
+            let verdict = self.command_verdict(root, &normalized.replace('\r', "\n"));
+            if verdict.decision == "deny" {
+                return Ok(verdict);
+            }
             if !input
                 .chars()
                 .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
@@ -572,20 +591,23 @@ impl Policy {
             .or_else(|| a["data"].as_str())
             .context("INVALID_COMMAND")?;
         ensure!(!payload.contains("{SUDOPWD}"), "INVALID_COMMAND");
+        Ok(self.command_verdict(root, payload))
+    }
+    fn command_verdict(&self, root: &str, payload: &str) -> Verdict {
         let mut v = self.score(root, payload.trim(), None);
         for line in payload.lines().filter(|s| !s.trim().is_empty()) {
             let line = self.score(root, line.trim(), None);
             if line.decision == "deny" {
-                return Ok(line);
+                return line;
             }
             if v.decision == "deny" {
-                return Ok(v);
+                return v;
             }
             if line.level > v.level || (line.decision == "pending" && v.decision == "allow") {
                 v = line
             }
         }
-        Ok(v)
+        v
     }
     fn score(&self, root: &str, cmd: &str, file: Option<(&str, &str, bool)>) -> Verdict {
         let cfg = &self.config.scoring;
@@ -790,6 +812,44 @@ mod tests {
             .unwrap()
         )
         .is_err());
+    }
+    #[test]
+    fn explicit_denials_precede_ai_and_raw_templates() {
+        let p = policy(json!({
+            "ai":{"enabled":true},"reviewMode":"auto","directSendMode":"auto","transferReviewMode":"deny",
+            "templates":[{"name":"example","command":"echo forbidden","allowDirectSend":true}],
+            "rules":[
+                {"name":"raw","kind":"blacklist","pattern":"echo forbidden"},
+                {"name":"access","kind":"blacklist","pattern":"shell.open /work/blocked"},
+                {"name":"signal","kind":"blacklist","pattern":"shell.signal EOF"}
+            ]
+        }));
+        for (tool, args) in [
+            ("shell.open", json!({})),
+            ("shell.signal", json!({"signal":"EOF"})),
+            (
+                "shell.send",
+                json!({"raw":true,"data":"echo forbidden\r\n"}),
+            ),
+            (
+                "shell.send",
+                json!({"raw":true,"data":"pwd\recho forbidden\r"}),
+            ),
+            ("fs.upload", json!({"path":"item"})),
+            ("fs.download", json!({"path":"item"})),
+        ] {
+            assert_eq!(
+                p.assess("/work/blocked", tool, &args).unwrap().decision,
+                "deny",
+                "{tool}"
+            );
+        }
+        assert_eq!(
+            p.assess("/work/allowed", "shell.open", &json!({}))
+                .unwrap()
+                .decision,
+            "pending"
+        );
     }
     #[test]
     fn longest_scoped_and_binary() {

@@ -118,7 +118,7 @@ Claude 和 Codex 备选目录分别支持绝对路径形式的 CLAUDE_CONFIG_DIR
 ![待审批页显示 shell.open 申请以及允许接入并创建 Bash 按钮](preview/open-zh.png)
 
 4. 打开「待审批」，核对 `shell.open`、用途、工作区和倒计时。请确认申请卡片上的路径就是练习目录。路径不对时拒绝并说明原因。点击卡片内的**允许接入并创建 Bash**。
-5. `critical 100` 表示创建终端必须由本机用户确认。默认审批窗口为 120 秒。批准后核对「我的终端」中出现的 Agent 卡片与 Agent 报告的编号是否一致。
+5. `critical 100` 表示创建终端属于严重风险操作。默认由你审批，启用 AI 后模型也可审批。默认审批窗口为 120 秒。批准后核对「我的终端」中出现的 Agent 卡片与 Agent 报告的编号是否一致。
 
 ### 批准一个命令
 
@@ -165,7 +165,7 @@ sequenceDiagram
 | 参数 | 结果 |
 |---|---|
 | `{}` | 接入步骤、主题、全部 24 个工具 |
-| `{"topic":"approval"}` | 人工批准、轮询、取消和重新授权 |
+| `{"topic":"approval"}` | 审批、轮询、取消和重新授权 |
 | `{"topic":"terminal"}` 或 `{"topic":"files"}` | 终端或文件操作流程 |
 | `{"tool":"shell.exec"}` | 工具说明、当前输入 schema 和调用示例 |
 | `{"topic":"errors"}` | 错误码目录 |
@@ -181,7 +181,7 @@ sequenceDiagram
 | `shell.exec`、`shell.send`、`shell.raw`、`shell.signal` | 提交命令、输入文本、切换直发、发送信号 |
 | `shell.capture`、`shell.recv` | 查看快照或消费增量输出 |
 | `fs.list`、`fs.stat`、`fs.get`、`fs.put`、`fs.mkdir`、`fs.rm` | 查看目录和元数据、读写小文件、创建目录、删除文件或目录 |
-| `fs.upload`、`fs.download` | 人工批准后分片传输原始文件 |
+| `fs.upload`、`fs.download` | 批准后分片传输原始文件 |
 
 ### 从申请到读取终端
 
@@ -192,8 +192,8 @@ sequenceDiagram
 
 在支持有状态 Streamable HTTP 的客户端配置 `http://127.0.0.1:17300/api/mcp`。每个 Agent 单独初始化并保留自己的 Mcp-Session-Id，不共享会话。可用 `serve --port 0` 选择随机本地端口，实际地址由服务输出。
 
-1. 调用 `shell.open`，参数例如 `{"alias":"build","purpose":"编译项目","workspace":"/work/demo","reuse":false}`。每次都必须传入用途和项目的规范绝对路径。新建时返回 pending 和 requestId，等待人工批准。省略 `reuse` 时可复用本连接在同一工作区的终端，指定别名时还需匹配别名。
-2. 本机用户在「待审批」中检查请求、用途、目录，一次批准接入和本次创建。也可运行上述 review 命令。申请默认 120 秒到期。已批准过的接入新建另一个终端仍需再次确认。
+1. 调用 `shell.open`，参数例如 `{"alias":"build","purpose":"编译项目","workspace":"/work/demo","reuse":false}`。每次都必须传入用途和项目的规范绝对路径。新建时返回 pending 和 requestId，等待审批结果。省略 `reuse` 时可复用本连接在同一工作区的终端，指定别名时还需匹配别名。
+2. 默认由本机用户在「待审批」中检查请求、用途、目录，一次批准接入和本次创建。也可运行上述 review 命令。申请默认 120 秒到期。已批准过的接入新建另一个终端仍需再次确认。
 3. 原连接调用 `relay.status`，传入 `{"requestId":"申请编号"}`。批准成功返回 approved、sessionId、alias 和工作区。加 `"cancel":true` 可取消待批请求。无需重复创建。若需要幂等重试，提交时为请求指定唯一 requestId，轮询时使用服务返回的编号。
 4. 向 `shell.exec` 传入 `{"sessionId":"终端编号","purpose":"检查目录","command":"pwd"}`。仅在 `pending` 时用 `relay.status` 查询审批。收到 `approved` 后，命令和回车已经送入 tmux。调用 `shell.capture` 并传入 `{"sessionId":"终端编号","lines":20}`，查看命令下方的路径和提示符。也可用 `shell.recv` 读取新增的完整行，`waitMs` 最多等待 60000 毫秒。服务不判断命令是否完成。终端可能还在等待输入，提交下一条命令前请先查看屏幕。
 5. `shell.attach` 用 sessionId 或 alias 接回自己的会话。HTTP 短暂断开无需重新申请。逻辑会话结束、撤销或服务重启后，如需恢复，向新接入提供原 sessionId，提交 `{"sessionId":"终端编号","recover":true,"purpose":"继续编译"}`，由用户再次批准。个人终端不能分配给 Agent。
@@ -209,7 +209,7 @@ sequenceDiagram
 
 fs.upload 和 fs.download 使用同一 MCP 工具完成传输。示例为下载一个文件。
 
-1. 传入 `{"phase":"begin","sessionId":"终端编号","path":"build/out","purpose":"取回结果","streams":2}`。上传另需 size 和十六进制 sha256。只能由人批准，策略也可禁止。
+1. 传入 `{"phase":"begin","sessionId":"终端编号","path":"build/out","purpose":"取回结果","streams":2}`。上传另需 size 和十六进制 sha256。由人工或已启用的 AI 审批，策略也可禁止传输。
 2. 用 relay.status 查询获批请求，取得 taskId。传入 `{"phase":"chunk","sessionId":"终端编号","taskId":"任务编号","offset":0}`，上传时加 contentBase64。每片最多 128 KiB，streams 支持 1–8。允许窗口内乱序和相同内容重试。
 3. phase 为 status 时查询连续 offset 和已接收区间 ranges。完成后返回 SHA-256，上传校验成功再原子提交。下载返回未经脱密的原始字节。phase 为 abort 时中止。空闲 5 分钟、授权撤销、配置更新或服务重启都会清理任务，续传限当前有效任务。
 
@@ -230,7 +230,7 @@ fs.upload 和 fs.download 使用同一 MCP 工具完成传输。示例为下载�
 
 在「服务」页的「模拟已保存策略」输入 `pwd`，点击「仅评估，不执行」。观察 `decision`、`level` 和 `reasons`。默认人工模式下，普通命令需要审批。模拟器使用已保存的策略，脱密测试使用当前草稿。
 
-在管理窗口中配置工作区、命令模板、风险评分、名单、脱密和本机 AI。命令行也可导出配置，编辑 JSON 后先检查再确认替换。配置文件可能包含未脱密的关键词，需妥善保管。
+在管理窗口中配置工作区、命令模板、风险评分、名单、脱密和 AI 审核。命令行也可导出配置，编辑 JSON 后先检查再确认替换。配置文件可能包含未脱密的关键词，需妥善保管。
 
 ```bash
 tmux-portfolio config --out policy.json
@@ -248,20 +248,25 @@ tmux-portfolio ai reset
 - directSendMode 默认 require，也可 deny 或 auto。只有显式设置 allowDirectSend 的启用模板才可豁免匹配的直发输入。transferReviewMode 只支持 require 和 deny。delegationEnabled 默认关闭，启用后同一会话可在默认 5 分钟内复用人工批准的相同非关键风险 exec。
 - maxSessions 默认 8，approvalTimeoutSec 默认 120。idleTimeoutMin 默认为 0，启用后仅回收无客户端、无活动任务且 Bash 空闲的 Agent 终端。recording 默认开启。工作区可单独设置 reviewMode 和 deniedTools。
 - 脱密规则支持字面量、正则、整词、优先级和工作区范围。示例 `{"keyword":"project-internal","label":"PROJECT","matchType":"literal"}`。Agent 可使用 «PROJECT» 引用原值。建议只用字面量做可逆替换，正则无法还原每一次匹配的原文。
-- `ai.enabled` 默认关闭。打开后，模型可批准或拒绝符合条件的待审命令。硬拒绝、人工接入审批和文件传输规则继续生效。
+- `ai.enabled` 默认关闭。打开后，模型可批准或拒绝全部待批请求。黑名单、工作区禁用项、直发和传输禁令始终优先。
 
 ## AI 模型审核
 
 ![AI 审核设置中的接口、密钥、草稿测试、分连接规则和队列](preview/api-zh.png)
 
-1. 打开「设置 → AI 审核 API → 配置 API」。填写完整接口地址、模型名，按服务选择 `openai-chat`、`anthropic-messages` 或 `custom-json`。远程地址使用 HTTPS。本机 HTTP 支持 `127.0.0.1`、`localhost` 和 `[::1]`。请填写最终地址，程序不会自动跳转。
-2. 按需填写**模型 API 密钥**。OpenAI 和自定义接口使用 Bearer，Anthropic 使用 `x-api-key`。密钥只用于模型请求，Agent 申请终端仍须人工批准。模型名留空时使用服务启动时的 `AI_REVIEW_MODEL`。请勿将凭据写进网址、审核要求或模型名。
+1. 打开「设置 → AI 审核 API → 配置 API」，选择模型服务。
+   - **外部 HTTPS**　填写服务商提供的完整请求地址和模型 ID。例如，兼容 OpenAI Chat Completions 的服务可使用 `https://review.example.com/v1/chat/completions` 这样的地址。请替换示例域名和路径，并核对界面显示的目标主机。程序校验证书和主机名，不跟随重定向。
+   - **本机**　可使用 HTTPS，也可在 `127.0.0.1`、`localhost` 和 `[::1]` 上使用 HTTP。
+   - 按服务选择 `openai-chat`、`anthropic-messages` 或 `custom-json`。
+2. 按需填写**模型 API 密钥**。修改接口地址会清空尚未保存的密钥。若原接口已保存密钥，请为新接口重新填写，或勾选「清除已保存密钥」。OpenAI 和自定义接口使用 Bearer，Anthropic 使用 `x-api-key`。密钥只用于模型请求。模型名留空时使用服务启动时的 `AI_REVIEW_MODEL`。请勿将凭据写进网址、审核要求或模型名。
 3. 展开「审核要求、超时与重试」，按需调整。例如可以要求“只批准与当前任务相关的只读检查”。上下文记录数设为 0 可关闭历史。点击「测试当前配置」，无需保存或启用。程序只向接口发送模拟命令，不执行它。测试结果会自动更新，显示 HTTP 状态、耗时和决策。若提示“接口可达，未收到有效审批决策”，请检查格式并让模型返回类似 `{"decision":"reject","reason":"用途不清楚"}` 的 JSON。
 4. 勾选「启用」，点击「保存 AI 配置」并确认。正在审核或排队等待模型的请求转回人工，新请求使用新配置。若只想为某个连接关闭 AI 或修改要求，在「按 Agent 设置审核」中编辑该连接。专属要求留空时继承全局要求。连接断开后该设置失效，同名 Agent 重新连接时按全局配置处理。
-5. 在「实时审核队列」查看命令、用途、风险和尝试次数。人工先处理、请求到期或授权被收回时，模型结果失效。点击「查看 AI 审核历史」，按终端、风险等级或 `approve`、`reject`、`ai_error` 等筛选，展开查看详情。
+5. 在「实时审核队列」查看工具、操作、用途、风险和尝试次数。人工先处理、请求到期或授权被收回时，模型结果失效。点击「查看 AI 审核历史」，按终端、风险等级或 `approve`、`reject`、`ai_error` 等筛选，展开查看详情。
 6. 遇到超时、连接失败或无效决策，程序按设置重试。连续失败达到阈值后，只有该连接暂停 AI 审核。修正配置并测试后，在「熔断状态」中复位单个连接或全部连接。已转人工的请求仍需人工处理。
 
-**数据范围**　只有待审批且非 critical 的 `shell.exec` 和普通 `shell.send` 进入模型队列。模型会收到审核要求、脱密后的命令、用途、风险信息，以及同一连接在该终端的指定条数命令历史。历史不含终端输出。启用远程服务前，请核对脱密规则并确认服务可信。终端创建、重新授权和分片传输仍须人工批准。
+**审批范围**　AI 默认关闭。启用后，本机模型或外部 HTTPS 服务可批准或拒绝所有待批请求，包括创建终端、恢复授权、严重风险命令、切换原始模式、发送输入或信号、文件读写、覆盖、递归删除和分片传输申请。命中黑名单或被策略禁止的操作直接拒绝。已按策略放行的请求无需再次审批。批准下载会让 Agent 收到原始文件，请在审核要求中明确允许访问的工作区和文件范围。
+
+**数据范围**　模型会收到审核要求、工具名、脱密后的操作、用途、风险和相关参数。终端授权包含工作区、别名，不含历史。文件操作包含工作区、路径及覆盖、递归等选项。其他历史限于本连接和当前终端，排除黑名单拦截记录。模型不会收到文件正文或终端输出。启用远程服务前，请核对脱密规则并确认服务可信。
 
 **密钥与迁移**　保存的密钥使用 AES-256-GCM 加密，密文位于配置的 `modelApiKeyEncrypted` 字段，解密文件位于用户数据目录的 `ai-review.key`。更换接口时请重新输入密钥或勾选「清除已保存密钥」。未保存密钥时，服务可使用启动时的 `AI_REVIEW_API_KEY`，仅匹配启动时的接口。迁移到新设备前请清除已保存密钥，到新设备后重新输入。若缺少解密文件导致启动失败，停止服务，从配置中移除 `modelApiKeyEncrypted` 字段，再启动并重新配置。旧版 `tmux-profolio.json` 在同目录没有新文件时会继续使用。
 
@@ -303,7 +308,7 @@ SQLite 位于 `$XDG_DATA_HOME/tmuxserver/state.sqlite3`，默认在 ~/.local/sha
 | 已安装 Skill，Agent 仍找不到工具 | 在 MCP 客户端核对 URL 与传输方式，重载客户端，再用 `relay.help` 验证 |
 | 申请过期或重复出现 | 每次申请只提交一次。用同一个 MCP 逻辑连接及原 `requestId` 查询。过期后请用户确认是否仍需执行 |
 | `SESSION_EXCLUSIVE` | 有人正在接管，等可写客户端分离。旁观使用只读连接 |
-| `NOT_OWNED` 或 `REVOKED` | 核对终端归属。恢复原 Agent 终端需要 `shell.attach` 搭配 `recover:true` 及人工批准 |
+| `NOT_OWNED` 或 `REVOKED` | 核对终端归属。恢复原 Agent 终端需要 `shell.attach` 搭配 `recover:true` 并获批准 |
 | 命令获批后没有新输出 | 用 `shell.capture` 查看未换行的提示符。确认需要交互时用 `shell.send` 回答。避免重复提交 |
 | `INVALID_WORKSPACE` 或缺少 `workspace` | 在 `shell.open` 中填写项目目录的真实绝对路径。不要传 `target`、`~` 或相对路径。旧版 Skill 请在设置中重新安装并重载 Agent |
 | `INVALID_PATH` | 文件工具使用工作区内相对路径，检查链接、挂载点和访问权限 |

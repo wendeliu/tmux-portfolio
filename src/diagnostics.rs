@@ -85,7 +85,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     (
         "NOT_AUTHORIZED",
         "当前 MCP 接入没有获批终端",
-        "调用 shell.open 提交 purpose 和项目绝对路径 workspace，等待人工批准后再操作",
+        "调用 shell.open 提交 purpose 和项目绝对路径 workspace，等待批准后再操作",
     ),
     (
         "NOT_OWNED",
@@ -105,12 +105,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     (
         "AGENT_DISCONNECTED",
         "MCP 逻辑接入已失效",
-        "重新初始化 MCP，需要恢复时用 shell.attach 申请人工授权",
-    ),
-    (
-        "HUMAN_REQUIRED",
-        "此操作需要人工授权",
-        "等待本机用户审批，保持原连接并轮询 relay.status",
+        "重新初始化 MCP，需要恢复时用 shell.attach 申请重新授权",
     ),
     (
         "NOT_PENDING",

@@ -28,14 +28,14 @@ tmux portfolio 在 Agent 和 tmux 之间提供本机 MCP 服务。**输出脱密
 
 | 环节 | 你可以怎样控制 |
 | --- | --- |
-| 终端授权 | 每次新建时，Agent 提交用途和工作区绝对路径，由你核对并批准。每个终端由独立的 tmux 实例托管，Agent 只能通过 MCP 访问授权给它的会话。 |
+| 终端授权 | 每次新建时，Agent 提交用途和工作区绝对路径，由你或已启用的 AI 审核。每个终端由独立的 tmux 实例托管，Agent 只能通过 MCP 访问授权给它的会话。 |
 | 隐私保护 | 在「策略管理 → 脱密」配置关键词或正则表达式，粘贴样本预览效果。例如，把内部主机名替换成 `«数据库主机»`，让 Agent 在输出里看到标签。 |
 | 命令审查 | 默认逐条人工审批。你可以查看命令原文、用途和风险原因，按工作区设置拒绝规则，并用策略模拟器检查命令会被放行、送审还是拦截。 |
-| 文件访问 | 文件工具限于获批工作区。原始文件下载会保留文件中的敏感内容，须单独人工批准。大文件传输支持分片续传和 SHA-256 校验。 |
+| 文件访问 | 文件工具限于获批工作区。原始文件下载会保留文件中的敏感内容，须单独批准。大文件传输支持分片续传和 SHA-256 校验。 |
 | 接管与撤权 | 可写连接会暂停 Agent 写入并取消待批请求。点击「收回授权」可停止后续访问，保留会话和运行中的任务。需要终止任务时选择「结束会话」。 |
 | 事后审计 | 按会话查阅审批记录、命令和录制的终端输出，导出 JSON 或 CSV。 |
 
-对常用命令，你可以设置白名单和命令模板，也可以在「设置 → AI 审核 API」启用本机或 HTTPS 模型审核待批命令。[先测试接口，再按 Agent 设置审核要求](GUIDE.zh-CN.md#ai-模型审核)。
+对常用命令，你可以设置白名单和命令模板，也可以在「设置 → AI 审核 API → 配置 API」选择「本机」或「外部 HTTPS」，让模型批准或拒绝所有待批请求，包括严重风险操作。黑名单始终优先拦截。[先测试接口，再按 Agent 设置审核要求](GUIDE.zh-CN.md#ai-模型审核)。
 
 Bash 使用当前系统账号的权限。审批时请检查命令实际访问的路径和外部服务，尤其是会读取文件或向外发送数据的命令。
 
@@ -65,11 +65,11 @@ cargo run --locked
 ### 连接 Claude Code、Codex 或其他 MCP 客户端
 
 1. 打开左下角的[设置](preview/settings.png)，在「Agent 连接」中点击「安装 Skill」，选择 Claude Code、Codex 或自定义目录。
-2. 点击「复制 MCP 地址」，在客户端添加有状态的 Streamable HTTP 服务。默认地址为 `http://127.0.0.1:17300/api/mcp`。使用本机人工审批，无需登录或 API Key。
+2. 点击「复制 MCP 地址」，在客户端添加有状态的 Streamable HTTP 服务。默认地址为 `http://127.0.0.1:17300/api/mcp`。默认由本机用户审批，无需登录或 API Key。
 3. 在加载了 Skill 的 Agent 会话中粘贴「复制提示词」生成的内容。Agent 调用 `shell.open` 时必须提供用途 `purpose` 和项目绝对路径 `workspace`。
 4. 在「待审批」里核对用途和申请的工作区路径，再批准。Agent 随后会报告会话编号、别名和工作区。
 
-![创建会话需要人工确认，审批页展示工作区、用途、请求编号和剩余时间](preview/open-zh.png)
+![默认由人工确认创建会话，审批页展示工作区、用途、请求编号和剩余时间](preview/open-zh.png)
 
 命令获批后直接发送到 tmux。Agent 用 `shell.capture` 查看屏幕，或用 `shell.recv` 读取新增整行，自行判断结果。
 
@@ -103,14 +103,14 @@ tmux portfolio provides a local Model Context Protocol (MCP) service between age
 
 | Control | How it works |
 | --- | --- |
-| Session access | Review the purpose and requested workspace before approving each new terminal. Each terminal runs in a dedicated tmux instance. An agent can access only its assigned sessions through MCP. |
+| Session access | You or your configured AI reviewer can approve each new terminal after reviewing its purpose and workspace. Each terminal runs in a dedicated tmux instance. An agent can access only its assigned sessions through MCP. |
 | Privacy | Define keywords or regular expressions under **Policies → Redaction** (策略管理 → 脱密). Preview the result with sample text. For example, replace an internal hostname with `«DB_HOST»` in output sent to the agent. |
 | Command review | By default, you review each command before it runs. Inspect the command, its purpose, and the reasons for its risk rating. Set workspace-specific block rules and simulate a decision before running a command. |
-| File access | File tools operate within the approved workspace. Raw downloads preserve sensitive content and require separate human approval. Large transfers support resumable chunks and SHA-256 verification. |
+| File access | File tools operate within the approved workspace. Raw downloads preserve sensitive content and require separate approval. Large transfers support resumable chunks and SHA-256 verification. |
 | Takeover and revocation | A writable connection pauses agent input and cancels pending requests. **Revoke** (收回授权) stops further access while keeping jobs alive. **End session** (结束会话) terminates the session and its jobs. |
 | Audit history | Search approvals, commands and recorded terminal output by session. Export records as JSON or CSV. |
 
-For recurring tasks, configure allowlists and command templates. You can also enable a local or HTTPS model under **Settings → AI review API**. [Test the endpoint and set instructions for each agent](GUIDE.en.md#ai-review).
+For recurring tasks, configure allowlists and command templates. To let a model approve or reject all pending requests, including critical actions, open **Settings → AI review API → Configure API** and select **Local** or **External HTTPS**. Blocklists always take priority. [Test the endpoint and set instructions for each agent](GUIDE.en.md#ai-review).
 
 Bash runs with your operating system account’s permissions. When reviewing a command, check which paths and external services it accesses, especially when it reads files or sends data elsewhere.
 
@@ -140,7 +140,7 @@ When upgrading from tmuxserver, run the old `tmuxserver stop` command before ope
 ### Connect Claude Code, Codex, or another MCP client
 
 1. Open [Settings](preview/settings-en.png) (设置) at the bottom left. Under **Agent connection** (Agent 连接), select **Install Skill** (安装 Skill) and choose Claude Code, Codex, or a custom directory.
-2. Select **Copy MCP URL** (复制 MCP 地址) and add a stateful Streamable HTTP server in your client. The default URL is `http://127.0.0.1:17300/api/mcp`. You approve access locally, without a login or API key.
+2. Select **Copy MCP URL** (复制 MCP 地址) and add a stateful Streamable HTTP server in your client. The default URL is `http://127.0.0.1:17300/api/mcp`. By default, you approve access locally, without a login or API key.
 3. Select **Copy prompt** (复制提示词) and paste it into an agent session that has loaded the skill. Each `shell.open` request requires a `purpose` and the absolute project path in `workspace`.
 4. Open **Approvals** (待审批), check the purpose and requested workspace, then approve. The agent will report the session ID, alias, and workspace.
 

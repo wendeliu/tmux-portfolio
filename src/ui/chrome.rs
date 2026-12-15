@@ -407,6 +407,9 @@ impl App {
                         ui.colored_label(
                             p.muted,
                             match text(&state["reviewMode"]) {
+                                _ if state["aiEnabled"] == true => {
+                                    lang.pick("AI 审核已启用", "AI review enabled")
+                                }
                                 "manual" => lang.pick("人工审批", "Manual review"),
                                 "semi" => lang.pick("半自动审批", "Assisted review"),
                                 "auto" => lang.pick("自动审批", "Auto review"),

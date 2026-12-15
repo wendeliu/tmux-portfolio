@@ -381,12 +381,17 @@ fn main() -> Result<()> {
         Action::Configure { path, check } => {
             let config: policy::Config = serde_json::from_slice(&std::fs::read(&path)?)?;
             let policy = policy::Policy::new(config)?;
+            let (origin, external) = reviewer::destination(&policy.config.ai.api_url)?;
+            println!(
+                "AI 审核接口  {}  {origin}",
+                if external { "外部 HTTPS" } else { "本机" }
+            );
             if check {
                 println!("配置校验通过");
                 return Ok(());
             }
             println!(
-                "审批模式 {}，直发 {}，本机 AI {}",
+                "审批模式 {}，直发 {}，AI 审核 {}",
                 policy.config.review_mode, policy.config.direct_send_mode, policy.config.ai.enabled
             );
             ensure!(confirm("确认替换策略并取消待批申请及传输？")?, "cancelled");

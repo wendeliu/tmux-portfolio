@@ -197,7 +197,7 @@ impl Store {
             "SELECT json_object('command',json_extract(data,'$.command'),'purpose',json_extract(data,'$.purpose'),
                 'status',json_extract(data,'$.status'),'riskLevel',json_extract(data,'$.riskLevel'))
              FROM commands WHERE terminal=?1 AND agent=?2
-             AND json_extract(data,'$.status') NOT IN ('pending','executing')
+             AND json_extract(data,'$.status') NOT IN ('pending','executing','denied')
              AND json_extract(data,'$.command') <> ''
              ORDER BY rowid DESC LIMIT ?3",
         )?;

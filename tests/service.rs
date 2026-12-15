@@ -893,6 +893,10 @@ fn reviewer_retry_and_fallback() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/review", listener.local_addr().unwrap());
     let cfg = json!({"ai":{"enabled":true,"apiUrl":url,"requestFormat":"custom-json","retryCount":1,"failureThreshold":2,"timeoutSec":2}});
+    let a = Agent::new(&s);
+    let v = a.open_in_test_dir(&mut s, json!({"purpose":"review"}));
+    let id = &v["sessionId"];
+    s.remember(id);
     let save = s.admin(json!({"action":"configure","config":cfg}));
     assert_eq!(save["result"]["status"], "saved", "{save}");
     let mock = std::thread::spawn(move || {
@@ -926,10 +930,6 @@ fn reviewer_retry_and_fallback() {
             .unwrap();
         }
     });
-    let a = Agent::new(&s);
-    let v = a.open_in_test_dir(&mut s, json!({"purpose":"review"}));
-    let id = &v["sessionId"];
-    s.remember(id);
     for (n, expected) in ["approved", "denied", "pending"].iter().enumerate() {
         let r = a.call(
             "shell.exec",
@@ -1109,6 +1109,41 @@ fn portable_json_survives_restart_and_is_shared_with_desktop() {
 
 #[test]
 #[ignore]
+fn external_https_review_configuration_survives_restart() {
+    let mut s = Server::new();
+    let mut cfg = json!({"enabled":true,"apiUrl":"https://review.example.test:8443/v1/chat/completions",
+                         "model":"review-test","requestFormat":"openai-chat"});
+    let save = s.admin(json!({"action":"aiConfigure","config":cfg,"modelApiKey":"test-only"}));
+    assert_eq!(save["result"]["status"], "saved", "{save}");
+    s.restart();
+    let status = s.admin(json!({"action":"aiStatus"}));
+    assert_eq!(status["result"]["enabled"], true);
+    assert_eq!(status["result"]["external"], true);
+    assert_eq!(
+        status["result"]["endpointOrigin"],
+        "https://review.example.test:8443"
+    );
+    assert_eq!(status["result"]["credentialConfigured"], true);
+    assert!(!status.to_string().contains("test-only"));
+
+    cfg["apiUrl"] = json!("https://different.example.test/v1/chat/completions");
+    let changed = s.admin(json!({"action":"aiConfigure","config":cfg}));
+    assert!(changed["error"]
+        .as_str()
+        .unwrap()
+        .contains("AI_ENDPOINT_KEY"));
+    cfg["apiUrl"] = json!("http://review.example.test/review");
+    let insecure = s.admin(json!({"action":"aiConfigure","config":cfg,"modelApiKey":""}));
+    assert!(insecure["error"].as_str().unwrap().contains("AI_BAD_URL"));
+    let current = s.admin(json!({"action":"aiStatus"}));
+    assert_eq!(
+        current["result"]["endpointOrigin"],
+        status["result"]["endpointOrigin"]
+    );
+}
+
+#[test]
+#[ignore]
 fn reviewer_draft_credentials_and_human_precedence() {
     use std::sync::mpsc;
     let mut s = Server::new();
@@ -1215,10 +1250,11 @@ fn reviewer_draft_credentials_and_human_precedence() {
         .unwrap()
         .contains("AI_ENDPOINT_KEY"));
     let a = Agent::new(&s);
-    let terminal = a.open_in_test_dir(&mut s, json!({"purpose":"test"}));
-    let agent = s.admin(json!({"action":"aiStatus"}))["result"]["agents"][0]["id"].clone();
+    let agent = a.call("relay.status", json!({}))["agentId"].clone();
     let off = s.admin(json!({"action":"aiAgent","agent":agent,"enabled":false,"requirements":""}));
     assert_eq!(off["result"]["agents"][0]["enabled"], false, "{off}");
+    let terminal = a.open_in_test_dir(&mut s, json!({"purpose":"test"}));
+    assert_eq!(terminal["aiReviewState"], "manual");
     let manual = a.call(
         "shell.exec",
         json!({"sessionId":terminal["sessionId"],"command":"echo manual","purpose":"disabled"}),
@@ -1267,12 +1303,12 @@ fn reviewer_isolates_same_name_connections_and_cancels_stale_work() {
     let cfg = json!({"enabled":true,"apiUrl":format!("http://{}/review",listener.local_addr().unwrap()),
         "retryCount":0,"failureThreshold":1,"timeoutSec":1});
     let configure = json!({"action":"aiConfigure","config":cfg});
-    assert_eq!(s.admin(configure.clone())["result"]["status"], "saved");
     let a = Agent::new(&s);
     let first = a.open_in_test_dir(&mut s, json!({"purpose":"first"}));
     let agent = s.admin(json!({"action":"aiStatus"}))["result"]["agents"][0]["id"].clone();
     let b = Agent::new(&s);
     let second = b.open_in_test_dir(&mut s, json!({"purpose":"second"}));
+    assert_eq!(s.admin(configure.clone())["result"]["status"], "saved");
     let submit = |agent: &Agent, session: &Value, command: &str| {
         agent.call("shell.exec",
         json!({"purpose":"verify connection isolation","sessionId":session["sessionId"],"command":command}))
@@ -1374,4 +1410,181 @@ fn reviewer_bearer_auth_refuses_redirect_and_omits_provider_secrets() {
         sleep(Duration::from_millis(50));
     }
     mock.join().unwrap();
+}
+
+#[test]
+#[ignore]
+fn ai_reviews_admission_critical_input_and_file_operations_but_never_blacklists() {
+    let mut s = Server::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let root = s.dir.path().to_str().unwrap().to_owned();
+    let cfg = json!({
+        "ai":{"enabled":true,"apiUrl":format!("http://{}/review",listener.local_addr().unwrap()),
+            "requestFormat":"custom-json","retryCount":0},
+        "rules":[{"name":"blocked","kind":"blacklist","pattern":"echo withheld"},
+            {"name":"critical","kind":"risk","pattern":"echo reviewed","level":"critical"}],
+        "redaction":[{"keyword":root,"label":"ROOT","target":root}]
+    });
+    let saved = s.admin(json!({"action":"configure","config":cfg}));
+    assert_eq!(saved["result"]["status"], "saved", "{saved}");
+    let a = Agent::new(&s);
+    let review = |tool: &str, mut args: Value, expected: &str| {
+        args["purpose"] = json!("integration test");
+        let request = a.call(tool, args);
+        assert_eq!(request["aiReviewState"], "queued", "{request}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        let mut conn = loop {
+            match listener.accept() {
+                Ok((sock, _)) => break sock,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "no model request for {tool}"
+                    );
+                    sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        conn.set_nonblocking(false).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = BufReader::new(&conn);
+        let mut size = 0;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                size = n.trim().parse().unwrap();
+            }
+        }
+        let mut bytes = vec![0; size];
+        reader.read_exact(&mut bytes).unwrap();
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        let input = &payload["input"];
+        assert_eq!(input["tool"], tool);
+        for excluded in [
+            &root[..],
+            "echo withheld",
+            "aGVsbG8=",
+            "contentBase64",
+            "sessionId",
+        ] {
+            assert!(
+                !payload.to_string().contains(excluded),
+                "{excluded} in {tool}"
+            );
+        }
+        if matches!(tool, "shell.open" | "shell.attach") {
+            assert_eq!(input["workspace"], "«ROOT»");
+            assert_eq!(input["history"], json!([]));
+        }
+        if tool == "shell.exec" {
+            assert_eq!(input["risk"]["level"], "critical");
+        }
+        if tool == "shell.send" {
+            assert_eq!(input["raw"], true);
+        }
+        if tool == "fs.put" {
+            assert_eq!(input["overwrite"], true);
+        }
+        let reject = expected == "denied";
+        let body =
+            json!({"decision":if reject {"reject"}else{"approve"},"reason":"mock"}).to_string();
+        write!(
+            conn,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+        loop {
+            let result = a.status(&request["requestId"]);
+            if result["status"] != "pending" {
+                assert_eq!(result["status"], expected, "{tool} {result}");
+                assert_eq!(
+                    result["aiReviewState"],
+                    if reject { "rejected" } else { "approved" }
+                );
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline, "{result}");
+            sleep(Duration::from_millis(20));
+        }
+    };
+    review("shell.open", json!({"workspace":root}), "denied");
+    assert_eq!(s.status()["sessions"], json!([]));
+    let session = review("shell.open", json!({"workspace":root}), "approved");
+    let id = &session["sessionId"];
+    s.remember(id);
+    s.admin(json!({"action":"revoke","id":id}));
+    review(
+        "shell.attach",
+        json!({"sessionId":id,"recover":true}),
+        "approved",
+    );
+    let blocked = a.call(
+        "shell.exec",
+        json!({"sessionId":id,"command":"echo withheld","purpose":"deny"}),
+    );
+    assert_eq!(blocked["error"], "BLACKLISTED");
+    review(
+        "shell.exec",
+        json!({"sessionId":id,"command":"echo reviewed"}),
+        "approved",
+    );
+    review("shell.raw", json!({"sessionId":id,"on":true}), "completed");
+    let blocked = a.call(
+        "shell.send",
+        json!({"sessionId":id,"data":"echo withheld\r","purpose":"deny"}),
+    );
+    assert_eq!(blocked["error"], "BLACKLISTED");
+    review(
+        "shell.send",
+        json!({"sessionId":id,"data":"example"}),
+        "denied",
+    );
+    review(
+        "shell.signal",
+        json!({"sessionId":id,"signal":"SIGINT"}),
+        "completed",
+    );
+    review(
+        "fs.put",
+        json!({"sessionId":id,"path":"artifact","overwrite":true,"contentBase64":"aGVsbG8="}),
+        "completed",
+    );
+    assert_eq!(
+        fs::read_to_string(s.dir.path().join("artifact")).unwrap(),
+        "hello"
+    );
+    review(
+        "fs.get",
+        json!({"sessionId":id,"path":"artifact"}),
+        "completed",
+    );
+    review(
+        "fs.download",
+        json!({"sessionId":id,"phase":"begin","path":"artifact"}),
+        "ready",
+    );
+    review(
+        "fs.upload",
+        json!({"sessionId":id,"phase":"begin","path":"new-file","size":5,"sha256":"0".repeat(64)}),
+        "ready",
+    );
+    review(
+        "fs.mkdir",
+        json!({"sessionId":id,"path":"new-dir"}),
+        "completed",
+    );
+    review(
+        "fs.rm",
+        json!({"sessionId":id,"path":"new-dir","recursive":true}),
+        "completed",
+    );
+    assert!(!s.dir.path().join("new-dir").exists());
 }

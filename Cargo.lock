@@ -3429,6 +3429,7 @@ dependencies = [
  "tempfile",
  "tmux-mcp-rs",
  "tokio",
+ "tokio-rustls",
  "uuid",
 ]
 

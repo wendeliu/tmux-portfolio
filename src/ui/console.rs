@@ -8,6 +8,7 @@ pub(super) struct Console {
     health: Value,
     ai: Value,
     ai_draft: Value,
+    saved_ai_url: String,
     confirm_ai: bool,
     edit_ai: bool,
     ai_notice: String,
@@ -195,6 +196,12 @@ fn editor(ui: &mut egui::Ui, field: &str, v: &mut Value, group: usize, lang: Lan
                 let mut input = text(v).to_string();
                 let edit = if matches!(field, "command" | "requirements" | "description") {
                     egui::TextEdit::multiline(&mut input).desired_rows(2)
+                } else if field == "apiUrl" {
+                    egui::TextEdit::singleline(&mut input)
+                        .hint_text("https://api.example.com/v1/chat/completions")
+                } else if field == "model" {
+                    egui::TextEdit::singleline(&mut input)
+                        .hint_text(lang.pick("服务商提供的模型 ID", "Provider model ID"))
                 } else {
                     egui::TextEdit::singleline(&mut input)
                 };
@@ -253,7 +260,7 @@ impl Console {
             }
             6 => {
                 if self.ai_draft.is_null() {
-                    self.ai_draft = request(Admin::Config)?["ai"].take();
+                    self.load_ai_config()?;
                 }
                 self.ai = request(Admin::AiStatus)?;
             }
@@ -413,10 +420,19 @@ impl Console {
             } else {
                 lang.pick("未开启", "Disabled")
             });
+            if let Some(origin) = self.ai["endpointOrigin"].as_str() {
+                let kind = if self.ai["external"] == true {
+                    lang.pick("外部 HTTPS", "External HTTPS")
+                } else {
+                    lang.pick("本机", "Local")
+                };
+                let saved = lang.pick("已保存", "Saved");
+                ui.weak(format!("{saved}  ·  {kind}  ·  {origin}"));
+            }
         });
         ui.label(lang.pick(
-            "支持 HTTPS 和本机 HTTP。模型可审核符合条件的命令。创建终端仍需人工批准。",
-            "Use HTTPS or loopback HTTP to review eligible commands. Terminal creation requires your approval.",
+            "启用后，AI 可审批所有待批请求，包括终端授权、严重风险命令和文件传输。黑名单始终拦截。",
+            "AI can decide all pending requests, including access, critical commands and transfers. Blocklists always apply.",
         ));
         if self.ai_draft.is_null() {
             if ui
@@ -454,22 +470,109 @@ impl Console {
         Ok(history)
     }
 
+    fn load_ai_config(&mut self) -> Result<()> {
+        self.ai_draft = request(Admin::Config)?["ai"].take();
+        self.saved_ai_url = text(&self.ai_draft["apiUrl"]).to_owned();
+        Ok(())
+    }
+
+    fn select_ai_service(&mut self, external: bool) {
+        let default = crate::reviewer::AiConfig::default();
+        self.ai_draft["apiUrl"] = if external {
+            json!("")
+        } else {
+            json!(default.api_url)
+        };
+        self.ai_draft["model"] = if external {
+            json!("")
+        } else {
+            json!(default.model)
+        };
+        if !external {
+            self.ai_draft["requestFormat"] = json!(default.request_format);
+        }
+        self.model_key.clear();
+        self.clear_model_key = false;
+        self.confirm_ai = false;
+    }
+
     fn ai_form(&mut self, ui: &mut egui::Ui, lang: Language) -> Result<()> {
         let previous = self.ai_draft.clone();
+        let external = !matches!(
+            crate::reviewer::destination(text(&previous["apiUrl"])),
+            Ok((_, false))
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.add_sized(
+                [180., 24.],
+                egui::Label::new(lang.pick("模型服务", "Model service")),
+            );
+            if ui
+                .selectable_label(!external, lang.pick("本机", "Local"))
+                .clicked()
+                && external
+            {
+                self.select_ai_service(false);
+            }
+            if ui
+                .selectable_label(external, lang.pick("外部 HTTPS", "External HTTPS"))
+                .clicked()
+                && !external
+            {
+                self.select_ai_service(true);
+            }
+        });
         for field in ["enabled", "apiUrl", "model", "requestFormat"] {
             editor(ui, field, &mut self.ai_draft[field], 6, lang);
         }
+        let url = text(&self.ai_draft["apiUrl"]).trim();
+        let changed_endpoint = url != self.saved_ai_url.trim();
+        if url != text(&previous["apiUrl"]).trim() {
+            self.model_key.clear();
+            self.clear_model_key = false;
+        }
+        let valid = match crate::reviewer::destination(url) {
+            Ok((origin, true)) => {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    ui_format!(
+                        lang,
+                        "外部审核服务  {origin}",
+                        "External reviewer  {origin}"
+                    ),
+                );
+                true
+            }
+            Ok((_, false)) => true,
+            Err(_) => {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    lang.pick(
+                        "请输入完整接口地址。外部服务必须使用 HTTPS。",
+                        "Enter the full endpoint URL. External services require HTTPS.",
+                    ),
+                );
+                false
+            }
+        };
         ui.horizontal_wrapped(|ui| {
             ui.label(lang.pick("模型 API 密钥", "Model API key"));
             let key = ui.add_enabled(
                 !self.clear_model_key,
                 egui::TextEdit::singleline(&mut self.model_key)
                     .password(true)
-                    .hint_text(if self.ai["credentialConfigured"] == true {
-                        lang.pick("已保存，留空沿用", "Saved. Leave blank to keep it.")
-                    } else {
-                        lang.pick("可选", "Optional")
-                    }),
+                    .hint_text(
+                        if changed_endpoint && self.ai["credentialConfigured"] == true {
+                            lang.pick(
+                                "新接口需重新填写或清除密钥",
+                                "Enter a new key or clear the saved key",
+                            )
+                        } else if self.ai["credentialConfigured"] == true {
+                            lang.pick("已保存，留空沿用", "Saved. Leave blank to keep it.")
+                        } else {
+                            lang.pick("可选", "Optional")
+                        },
+                    ),
             );
             let clear = ui.checkbox(
                 &mut self.clear_model_key,
@@ -479,13 +582,13 @@ impl Console {
                 self.confirm_ai = false;
             }
         });
-        if self.ai["usingEnvironmentKey"] == true {
+        if !changed_endpoint && self.ai["usingEnvironmentKey"] == true {
             ui.label(lang.pick(
                 "使用启动时的 AI_REVIEW_API_KEY，仅限原接口。",
                 "Using AI_REVIEW_API_KEY for the original endpoint.",
             ));
         }
-        ui.weak(lang.pick("模型将收到脱密后的命令、用途、风险、所选历史和审核要求。请确认接口可信。","Only use a trusted endpoint. It receives filtered commands, purposes, risks, selected history and your instructions."));
+        ui.weak(lang.pick("模型会收到脱密后的操作、相关路径、用途、风险、所选历史和审核要求。文件内容和终端输出不会发送。","The model receives filtered actions, relevant paths, purposes, risks, history and instructions. File contents and terminal output are excluded."));
         ui.collapsing(
             lang.pick(
                 "审核要求、超时与重试",
@@ -523,7 +626,10 @@ impl Console {
                 }
             } else {
                 if ui
-                    .button(lang.pick("保存 AI 配置", "Save AI settings"))
+                    .add_enabled(
+                        valid,
+                        egui::Button::new(lang.pick("保存 AI 配置", "Save AI settings")),
+                    )
                     .clicked()
                 {
                     self.confirm_ai = true;
@@ -533,14 +639,14 @@ impl Console {
                     .clicked();
                 test = ui
                     .add_enabled(
-                        self.ai["lastTest"]["status"] != "testing",
+                        valid && self.ai["lastTest"]["status"] != "testing",
                         egui::Button::new(lang.pick("测试当前配置", "Test current settings")),
                     )
                     .clicked();
             }
         });
         if reload {
-            self.ai_draft = request(Admin::Config)?["ai"].take();
+            self.load_ai_config()?;
             self.model_key.clear();
             self.clear_model_key = false;
             self.ai_notice.clear();
@@ -568,6 +674,7 @@ impl Console {
                 self.model_key.clear();
                 self.clear_model_key = false;
                 self.confirm_ai = false;
+                self.saved_ai_url = text(&self.ai_draft["apiUrl"]).to_owned();
                 self.ai_notice = lang.pick("AI 配置已保存", "AI settings saved").into();
                 self.ai = request(Admin::AiStatus)?;
             }
@@ -682,7 +789,8 @@ impl Console {
                         _ => lang.pick("排队中", "Queued"),
                     };
                     ui.label(format!(
-                        "{state}   {}   {}/{}   {} · {}",
+                        "{state}   {}   {}   {}/{}   {} · {}",
+                        text(&row["tool"]),
                         text(&row["alias"]),
                         row["attempt"],
                         row["maxAttempts"],
@@ -922,7 +1030,7 @@ impl Console {
             return Ok(());
         }
         if self.group == 0 {
-            ui.label(lang.pick("人工模式逐条审批，半自动模式放行低危或白名单操作，自动模式放行非严重操作。创建终端始终由人批准。", "Manual mode requires approval for each command. Assisted mode allows low-risk or allowlisted actions. Automatic mode allows non-critical actions. New terminals always need human approval."));
+            ui.label(lang.pick("默认逐条审批，半自动模式放行低危或白名单操作，自动模式放行符合条件的非严重操作。启用 AI 后，所有待批请求均可交给模型审批。", "Assisted mode allows low-risk or allowlisted actions. Automatic mode allows eligible non-critical actions. An enabled AI reviewer can decide all pending requests in any mode."));
             for (k, v) in self.config.as_object_mut().unwrap() {
                 if !v.is_object() && !v.is_array() {
                     editor(ui, k, v, self.group, lang)
@@ -1297,6 +1405,30 @@ fn chart(ui: &mut egui::Ui, data: &Value, lang: Language) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn switching_review_services_resets_the_destination_and_draft_key() {
+        let mut c = Console {
+            ai_draft: json!(crate::reviewer::AiConfig::default()),
+            model_key: "draft-key".into(),
+            confirm_ai: true,
+            ..Default::default()
+        };
+        c.ai_draft["requirements"] = json!("Keep these instructions");
+        c.select_ai_service(true);
+        assert!(c.model_key.is_empty() && !c.confirm_ai);
+        assert_eq!(c.ai_draft["model"], "");
+        assert_eq!(c.ai_draft["apiUrl"], "");
+        c.ai_draft["apiUrl"] = json!("https://review.example.test/v1/chat/completions");
+        c.model_key = "different-key".into();
+        c.select_ai_service(false);
+        assert_eq!(
+            c.ai_draft["apiUrl"],
+            crate::reviewer::AiConfig::default().api_url
+        );
+        assert!(c.model_key.is_empty());
+        assert_eq!(c.ai_draft["requirements"], "Keep these instructions");
+    }
+
     #[test]
     fn mask_draft_preview() {
         let rules = json!([{"keyword":"key","label":"K"},{"keyword":"key-value","label":"FULL","target":"/test"},{"keyword":"a[0-9]+","matchType":"regex","label":"ID"}]);

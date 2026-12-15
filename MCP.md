@@ -6,18 +6,18 @@
 
 随时调用 relay.help。空对象返回目录，传 {"topic":"shell.exec"} 查看单个工具和参数，传 {"topic":"errors"} 获取错误码表，传 {"topic":"SESSION_EXCLUSIVE"} 查看处理建议。无需申请终端即可查阅。
 
-1. shell.open 必须传 purpose 和 workspace，例如 {"purpose":"检查项目","workspace":"/work/demo","alias":"build"}。将 /work/demo 替换成服务器上当前项目的规范绝对路径。路径不明时先询问用户。返回 pending 时等待本机用户批准，未批准前不能访问工作区。创建另一个独立终端需用 reuse=false 并再次批准。
+1. shell.open 必须传 purpose 和 workspace，例如 {"purpose":"检查项目","workspace":"/work/demo","alias":"build"}。将 /work/demo 替换成服务器上当前项目的规范绝对路径。路径不明时先询问用户。返回 pending 时等待审批结果，未批准前不能访问工作区。创建另一个独立终端需用 reuse=false 并再次批准。
 2. relay.status 传 {"requestId":"服务返回的申请编号"}。获得 sessionId 后用它定位终端。请求编号、终端编号、传输编号、MCP 连接标识和 JSON-RPC id 用途各不相同。
 3. shell.exec 传 {"sessionId":"终端编号","purpose":"确认所在目录","command":"pwd"}。pending 时只查原申请的 relay.status。收到 approved 后，调用 shell.capture 传 {"sessionId":"终端编号","lines":20} 读取终端，自己判断输出和下一步。
 4. 结束客户端任务时保留仍需使用的终端。shell.close 会结束整个会话及其任务，只有确认不再需要时才使用。
 
 ## approval
 
-shell.open 和重新授权必须由本机用户批准。每次 shell.open 都要提供 workspace，包括复用已有终端时。不要用 target、~ 或相对路径代替。默认只复用当前连接在同一工作区下的终端，指定 alias 时也要匹配别名。若需不同目录，提交新申请。shell.attach 可用别名或编号接回当前持有的终端。逻辑接入丢失时，用原 sessionId、recover=true 和 purpose 申请恢复。个人终端不可认领。shell.list_sessions 和 relay.history 仅查看当前接入自己的记录。
+shell.open 和重新授权都需要审批。每次 shell.open 都要提供 workspace，包括复用已有终端时。不要用 target、~ 或相对路径代替。默认只复用当前连接在同一工作区下的终端，指定 alias 时也要匹配别名。若需不同目录，提交新申请。shell.attach 可用别名或编号接回当前持有的终端。逻辑接入丢失时，用原 sessionId、recover=true 和 purpose 申请恢复。个人终端不可认领。shell.list_sessions 和 relay.history 仅查看当前接入自己的记录。
 
 pending 表示等待审批。每隔 1–2 秒查询原 requestId，可用 cancel=true 取消待批申请。shell.exec 和 shell.send 返回 approved 时输入已送入 tmux，审批查询到此结束。denied、cancelled、expired、revoked、taken_over、policy_changed 和 failed 时停止轮询，先核实原因和副作用。不要绕过审批或自动重提被拒的操作。
 
-请求中的 aiReviewState 表示模型审核进度。queued、reviewing、retry 表示等待模型或正在审核，manual 表示交给人工，skipped 表示该次审核已跳过。以请求的 status 为准，继续查询原 requestId。模型审核不需要 Agent 提供密钥，不能代替终端创建、恢复授权或分片传输的人工审批。
+请求中的 aiReviewState 表示模型审核进度。queued、reviewing、retry 表示等待模型或正在审核，manual 表示交给人工，skipped 表示该次审核已跳过。以请求的 status 为准，继续查询原 requestId。启用 AI 审核后，模型可批准或拒绝所有待批请求，包括终端创建、恢复授权、严重风险命令、原始输入、信号和文件传输。黑名单和策略禁止项直接拒绝，不能由模型放行。Agent 无需提供模型密钥。
 
 ## terminal
 
@@ -29,7 +29,7 @@ shell.capture 读取最近最多 100 行，包含未换行的提示符，不移�
 
 使用工作区内相对路径，不使用 ..、链接和跨挂载路径。先用 fs.list 和 fs.stat 确认目标。fs.get 和 fs.put 最多 8 MiB，内容使用标准 Base64。get 可能替换敏感文本，需要字节一致时申请 download。overwrite=true 和 recursive=true 需要明确确认。
 
-大文件使用 fs.upload 或 fs.download。begin 需 sessionId、path、purpose，上传另需实际 size 和原文件 sha256。人工批准后通过 relay.status 获取 taskId。后续始终使用同一工具、sessionId 和 taskId。
+大文件使用 fs.upload 或 fs.download。begin 需 sessionId、path、purpose，上传另需实际 size 和原文件 sha256。批准后通过 relay.status 获取 taskId。后续始终使用同一工具、sessionId 和 taskId。
 - 查询进度用 {"phase":"status","sessionId":"S","taskId":"T"}。offset 是连续字节数，ranges 为已收到的区间。
 - 传输用 {"phase":"chunk","sessionId":"S","taskId":"T","offset":0}。上传还需 contentBase64。每片最多 128 KiB，streams 为 1–8。用原始字节计算偏移，重试同一区间必须字节一致。
 - completed 后核对 sha256。取消用 phase=abort。任务空闲 5 分钟失效，撤销、服务重启或策略改变也会中断任务。

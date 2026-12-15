@@ -84,6 +84,7 @@ fn english_reason(raw: &str) -> String {
         return format!("Compound command with {n} segments");
     }
     match raw {
+        "需要逐次审批" => "Requires approval for each request",
         "本机用户逐次确认" => "Requires explicit approval from the local user",
         "工作区禁止此操作" => "Blocked by the workspace policy",
         "禁止直发" => "Raw input is disabled",
