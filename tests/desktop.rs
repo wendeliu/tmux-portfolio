@@ -49,8 +49,8 @@ fn native_window() {
             .env("LIBGL_ALWAYS_SOFTWARE", "1");
         c
     };
-    let path = dir.path().join("tmux-profolio");
-    std::fs::copy(env!("CARGO_BIN_EXE_tmux-profolio"), &path).unwrap();
+    let path = dir.path().join("tmux-portfolio");
+    std::fs::copy(env!("CARGO_BIN_EXE_tmux-portfolio"), &path).unwrap();
     let bin = path.to_str().unwrap();
     let mut service = Process(
         cmd(bin)
@@ -71,7 +71,7 @@ fn native_window() {
             .args(["-root", "-tree"])
             .output()
             .unwrap();
-        if String::from_utf8_lossy(&windows.stdout).contains("tmux profolio") {
+        if String::from_utf8_lossy(&windows.stdout).contains("tmux portfolio") {
             visible = true;
             break;
         }

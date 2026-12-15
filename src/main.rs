@@ -10,7 +10,7 @@ mod settings;
 mod skill;
 mod storage;
 
-const NAME: &str = "tmux profolio";
+const NAME: &str = "tmux portfolio";
 mod terminal;
 mod ui;
 
@@ -194,7 +194,7 @@ fn terminal_window(
         use tmux_mcp_rs::tmux::shell_single_quote;
 
         let mut script = tempfile::Builder::new()
-            .prefix("tmux-profolio-")
+            .prefix("tmux-portfolio-")
             .suffix(".command")
             .tempfile()?;
         writeln!(script, "#!/bin/sh")?;
@@ -264,7 +264,7 @@ fn connect(id: &str, window: bool, readonly: bool) -> Result<()> {
         return Ok(());
     }
     let fallback = format!(
-        "请在已有终端运行 tmux-profolio connect {id}{}",
+        "请在已有终端运行 tmux-portfolio connect {id}{}",
         if readonly { " --readonly" } else { "" }
     );
     let mut launcher = cmd.spawn().context(fallback.clone())?;
@@ -300,7 +300,7 @@ fn desktop() -> Result<()> {
     #[cfg(target_os = "linux")]
     ensure!(
         std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some(),
-        "no desktop session, run tmux-profolio serve"
+        "no desktop session, run tmux-portfolio serve"
     );
     if request(Admin::Status).is_err() {
         let mut child = Command::new(std::env::current_exe()?)
@@ -315,7 +315,7 @@ fn desktop() -> Result<()> {
             }
             ensure!(
                 child.try_wait()?.is_none(),
-                "service startup failed, run tmux-profolio serve for diagnostics"
+                "service startup failed, run tmux-portfolio serve for diagnostics"
             );
             thread::sleep(Duration::from_millis(100));
         }

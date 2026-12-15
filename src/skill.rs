@@ -6,7 +6,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const SKILL: &str = include_str!("../skills/tmux-profolio/SKILL.md");
+const SKILL: &str = include_str!("../skills/tmux-portfolio/SKILL.md");
 pub const DEFAULT_URL: &str = "http://127.0.0.1:17300/api/mcp";
 
 pub fn custom_root(input: &str, home: Option<&Path>) -> Result<PathBuf> {
@@ -35,17 +35,17 @@ pub fn install(root: &Path, url: &str, overwrite: bool) -> Result<Outcome> {
         .and_then(|s| s.parse::<u16>().ok());
     ensure!(port.is_some_and(|p| p > 0), "请检查服务显示的本机 MCP 地址");
     let contents = SKILL.replace(DEFAULT_URL, url);
-    let dir = root.join("tmux-profolio");
+    let dir = root.join("tmux-portfolio");
     fs::create_dir_all(root).context("无法创建 skills 目录，请检查路径和写入权限")?;
     match fs::create_dir(&dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             ensure!(
                 dir.symlink_metadata()?.is_dir(),
-                "tmux-profolio 路径是链接或普通文件，请更换安装目录"
+                "tmux-portfolio 路径是链接或普通文件，请更换安装目录"
             );
         }
-        Err(e) => return Err(e).context("无法创建 tmux-profolio 目录，请检查写入权限"),
+        Err(e) => return Err(e).context("无法创建 tmux-portfolio 目录，请检查写入权限"),
     }
     let dest = dir.join("SKILL.md");
     let exists = match dest.symlink_metadata() {
@@ -87,7 +87,7 @@ mod tests {
             "其他 目录",
         ] {
             let root = custom_root(&format!("~/{suffix}"), Some(dir.path()))?;
-            let path = root.join("tmux-profolio/SKILL.md");
+            let path = root.join("tmux-portfolio/SKILL.md");
             assert_eq!(install(&root, url, false)?, Outcome::Installed);
             let contents = fs::read_to_string(&path)?;
             assert!(contents.contains(url) && !contents.contains(DEFAULT_URL));
@@ -111,7 +111,7 @@ mod tests {
         assert!(custom_root("", Some(root)).is_err());
         assert!(custom_root("relative", Some(root)).is_err());
         assert!(install(root, "invalid", false).is_err());
-        let target = root.join("tmux-profolio");
+        let target = root.join("tmux-portfolio");
         let other = root.join("other");
         fs::create_dir(&other)?;
         symlink(&other, &target)?;

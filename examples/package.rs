@@ -32,7 +32,7 @@ fn main() -> Result<()> {
         "--offline",
         "--release",
         "--bin",
-        "tmux-profolio",
+        "tmux-portfolio",
     ]))?;
     let metadata = Command::new(env!("CARGO"))
         .args([
@@ -50,7 +50,7 @@ fn main() -> Result<()> {
     let target = Path::new(meta["target_directory"].as_str().unwrap());
     let stage = tempfile::tempdir()?;
     let usr = stage.path().join("usr");
-    let doc = usr.join("share/doc/tmux-profolio");
+    let doc = usr.join("share/doc/tmux-portfolio");
     let licenses = doc.join("licenses");
     for path in [
         usr.join("bin"),
@@ -60,15 +60,15 @@ fn main() -> Result<()> {
     ] {
         fs::create_dir_all(path)?;
     }
-    let bin = usr.join("bin/tmux-profolio");
-    fs::copy(target.join("release/tmux-profolio"), &bin)?;
+    let bin = usr.join("bin/tmux-portfolio");
+    fs::copy(target.join("release/tmux-portfolio"), &bin)?;
     fs::copy(
-        "packaging/tmux-profolio.desktop",
-        usr.join("share/applications/tmux-profolio.desktop"),
+        "packaging/tmux-portfolio.desktop",
+        usr.join("share/applications/tmux-portfolio.desktop"),
     )?;
     fs::copy(
-        "packaging/tmux-profolio.svg",
-        usr.join("share/icons/hicolor/scalable/apps/tmux-profolio.svg"),
+        "packaging/tmux-portfolio.svg",
+        usr.join("share/icons/hicolor/scalable/apps/tmux-portfolio.svg"),
     )?;
     // Keep the README's relative links usable in both distribution formats.
     for file in [
@@ -77,7 +77,7 @@ fn main() -> Result<()> {
         "GUIDE.en.md",
         "LICENSE",
         "MCP.md",
-        "skills/tmux-profolio/SKILL.md",
+        "skills/tmux-portfolio/SKILL.md",
         "vendor/tmux-mcp/README.md",
         "vendor/tmux-mcp/LICENSE",
         "preview/agents-en.png",
@@ -110,13 +110,13 @@ fn main() -> Result<()> {
         fs::copy(file, path)?;
     }
     fs::write(doc.join("copyright"),format!(
-        "tmux profolio\n\n{}\ntmux-mcp-rs\n\n{}\nSee THIRD-PARTY.txt and licenses/ for other dependencies.\n",
+        "tmux portfolio\n\n{}\ntmux-mcp-rs\n\n{}\nSee THIRD-PARTY.txt and licenses/ for other dependencies.\n",
         fs::read_to_string("LICENSE")?,fs::read_to_string("vendor/tmux-mcp/LICENSE")?
     ))?;
     let mut notices = String::new();
     for pkg in meta["packages"].as_array().unwrap() {
         let name = pkg["name"].as_str().unwrap();
-        if name == "tmux-profolio" {
+        if name == "tmux-portfolio" {
             continue;
         }
         let tag = format!("{}-{}", name, pkg["version"].as_str().unwrap());
@@ -147,8 +147,8 @@ fn main() -> Result<()> {
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))?;
     let out = root.join("release");
     fs::create_dir_all(&out)?;
-    let tar = format!("tmux-profolio-{version}-linux-x86_64.tar.gz");
-    let deb = format!("tmux-profolio_{version}_amd64.deb");
+    let tar = format!("tmux-portfolio-{version}-linux-x86_64.tar.gz");
+    let deb = format!("tmux-portfolio_{version}_amd64.deb");
     run(Command::new("tar")
         .args(["--owner=0", "--group=0", "-czf"])
         .arg(out.join(&tar))
@@ -160,15 +160,15 @@ fn main() -> Result<()> {
     fs::write(
         control.join("control"),
         format!(
-            "Package: tmux-profolio
+            "Package: tmux-portfolio
 Version: {version}
 Architecture: amd64
-Maintainer: tmux profolio local build <local@localhost>
+Maintainer: tmux portfolio local build <local@localhost>
 Section: utils
 Priority: optional
 Depends: libc6 (>= 2.39), libgcc-s1, bash, tmux (>= 3.4)
 Recommends: gnome-terminal, zenity, fonts-noto-cjk, libgl1, libegl1, libxkbcommon0, libx11-6
-Description: tmux profolio - Local tmux manager and MCP service with manual approvals
+Description: tmux portfolio - Local tmux manager and MCP service with manual approvals
 "
         ),
     )?;

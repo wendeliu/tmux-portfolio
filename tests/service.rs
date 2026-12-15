@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tmux_mcp_rs::tmux::managed_tmux_program;
-const BIN: &str = env!("CARGO_BIN_EXE_tmux-profolio");
+const BIN: &str = env!("CARGO_BIN_EXE_tmux-portfolio");
 struct Server {
     dir: tempfile::TempDir,
     child: Child,
@@ -19,7 +19,7 @@ struct Server {
     sockets: Vec<String>,
 }
 fn start(dir: &tempfile::TempDir) -> (Child, String) {
-    let bin = dir.path().join("tmux-profolio");
+    let bin = dir.path().join("tmux-portfolio");
     if !bin.exists() && fs::hard_link(BIN, &bin).is_err() {
         assert!(Command::new("/usr/bin/cp")
             .arg(BIN)
@@ -131,8 +131,8 @@ impl Agent {
         };
         let (h,v)=a.http("POST",json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"same","version":"1"}}}),"");
         assert!(v["result"]["capabilities"]["tools"].is_object(), "{h} {v}");
-        assert_eq!(v["result"]["serverInfo"]["name"], "tmux-profolio");
-        assert_eq!(v["result"]["serverInfo"]["title"], "tmux profolio");
+        assert_eq!(v["result"]["serverInfo"]["name"], "tmux-portfolio");
+        assert_eq!(v["result"]["serverInfo"]["title"], "tmux portfolio");
         a.key = h
             .lines()
             .find_map(|l| l.strip_prefix("mcp-session-id: "))
@@ -966,7 +966,7 @@ fn help_and_actionable_errors_before_approval() {
 #[ignore]
 fn portable_json_survives_restart_and_is_shared_with_desktop() {
     let mut s = Server::new();
-    let path = s.dir.path().join("tmux-profolio.json");
+    let path = s.dir.path().join("tmux-portfolio.json");
     assert_eq!(s.status()["configPath"], json!(path));
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,

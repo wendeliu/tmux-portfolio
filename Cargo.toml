@@ -1,10 +1,10 @@
 [package]
-name = "tmux-profolio"
+name = "tmux-portfolio"
 version = "0.3.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "tmux profolio — Local tmux session manager and MCP server"
+description = "tmux portfolio — Local tmux session manager and MCP server"
 
 [dependencies]
 anyhow = "1"

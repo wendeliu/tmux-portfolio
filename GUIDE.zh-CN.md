@@ -1,4 +1,4 @@
-# tmux profolio 图文使用指南
+# tmux portfolio 图文使用指南
 
 **[English](GUIDE.en.md)** · [项目介绍](README.md) · [Agent MCP 使用指南](MCP.md)
 
@@ -8,54 +8,54 @@
 
 ## 快速开始
 
-在项目目录构建，或解压便携包后直接运行 bin/tmux-profolio。测试环境为 Ubuntu 24.04 x86_64，系统提供 /usr/bin/tmux 3.4 和 /bin/bash。预编译产物要求 glibc 2.39 或更新版本。桌面使用 X11 或 Wayland、OpenGL 和中文字体，推荐 fonts-noto-cjk。新窗口需要 GNOME Terminal，选择目录按钮需要 zenity，也可直接输入路径。
+在项目目录构建，或解压便携包后直接运行 bin/tmux-portfolio。测试环境为 Ubuntu 24.04 x86_64，系统提供 /usr/bin/tmux 3.4 和 /bin/bash。预编译产物要求 glibc 2.39 或更新版本。桌面使用 X11 或 Wayland、OpenGL 和中文字体，推荐 fonts-noto-cjk。新窗口需要 GNOME Terminal，选择目录按钮需要 zenity，也可直接输入路径。
 
 ### 安装和启动
 
 | 来源 | 如何运行 |
 | --- | --- |
-| 已取得 Debian 包 | 在包所在目录运行 `sudo apt install ./tmux-profolio_0.3.0_amd64.deb`，然后从应用菜单打开 **tmux profolio** |
-| 已取得便携包 | 把 `tmux-profolio-0.3.0-linux-x86_64.tar.gz` 解压到自己的可写目录，运行 `./bin/tmux-profolio` |
+| 已取得 Debian 包 | 在包所在目录运行 `sudo apt install ./tmux-portfolio_0.3.0_amd64.deb`，然后从应用菜单打开 **tmux portfolio** |
+| 已取得便携包 | 把 `tmux-portfolio-0.3.0-linux-x86_64.tar.gz` 解压到自己的可写目录，运行 `./bin/tmux-portfolio` |
 | 源码 | 准备稳定版 Rust 和 Cargo，在 Ubuntu 上执行下列命令 |
 
 ```bash
 sudo apt install build-essential git tmux gnome-terminal zenity fonts-noto-cjk
-git clone https://github.com/wendeliu/tmux-profolio.git
-cd tmux-profolio
+git clone https://github.com/wendeliu/tmux-portfolio.git
+cd tmux-portfolio
 cargo build --locked --release
-./target/release/tmux-profolio
+./target/release/tmux-portfolio
 ```
 
-管理窗口会自动启动服务。底部显示「服务在线」、本机 MCP 地址和审批模式就可以开始。后文使用 `tmux-profolio` 代表可执行文件。源码构建后可在当前终端执行 `export PATH="$PWD/target/release:$PATH"`。
+管理窗口会自动启动服务。底部显示「服务在线」、本机 MCP 地址和审批模式就可以开始。后文使用 `tmux-portfolio` 代表可执行文件。源码构建后可在当前终端执行 `export PATH="$PWD/target/release:$PATH"`。
 
 ### 第一个个人终端
 
-1. 准备一个空目录，例如用 `mkdir -p "$HOME/profolio-demo"` 创建练习目录。点击「我的终端 → 选择目录」选中它。图中用 `/work/demo` 代表示例目录。
+1. 准备一个空目录，例如用 `mkdir -p "$HOME/portfolio-demo"` 创建练习目录。点击「我的终端 → 选择目录」选中它。图中用 `/work/demo` 代表示例目录。
 2. 点击「新建并连接」。系统终端打开后，运行 `pwd`，确认输出与所选目录一致，再运行 `export DEMO=ready`。
 3. 按 `Ctrl+b`，松开后按 `d` 分离。回到管理窗口，点击同一张卡片的「连接」，执行 `echo "$DEMO"`。输出 `ready` 表示重新接入了同一个 Bash。
 4. 要继续保留任务，分离即可。执行 `exit` 或确认「结束会话」会结束这个终端和其中的任务。
 
 ![我的终端页，上方为工作区，下方分别是个人终端和 Agent 终端](preview/dark.png)
 
-图中 `dev-server` 归个人使用，`build` 由 Agent 持有。卡片上显示工作区、连接数和终端 ID。点击终端 ID 可以复制。默认 tmux 列表与本程序的私有实例分开，请从管理窗口或 `tmux-profolio connect` 进入。
+图中 `dev-server` 归个人使用，`build` 由 Agent 持有。卡片上显示工作区、连接数和终端 ID。点击终端 ID 可以复制。默认 tmux 列表与本程序的私有实例分开，请从管理窗口或 `tmux-portfolio connect` 进入。
 
 ### 只用命令行
 
-无图形环境时在一个终端前台运行服务，另一个终端执行管理操作。下文假设 tmux-profolio 已在 PATH 中。
+无图形环境时在一个终端前台运行服务，另一个终端执行管理操作。下文假设 tmux-portfolio 已在 PATH 中。
 
 ```bash
-tmux-profolio serve
-tmux-profolio status
-tmux-profolio create . --alias local
-tmux-profolio connect <terminalId>
-tmux-profolio connect <terminalId> --readonly
-tmux-profolio connect <terminalId> --window
-tmux-profolio review <requestId> --workspace /absolute/project
-tmux-profolio revoke <terminalId>
-tmux-profolio disconnect <agentId>
-tmux-profolio history
-tmux-profolio close <terminalId>
-tmux-profolio stop
+tmux-portfolio serve
+tmux-portfolio status
+tmux-portfolio create . --alias local
+tmux-portfolio connect <terminalId>
+tmux-portfolio connect <terminalId> --readonly
+tmux-portfolio connect <terminalId> --window
+tmux-portfolio review <requestId> --workspace /absolute/project
+tmux-portfolio revoke <terminalId>
+tmux-portfolio disconnect <agentId>
+tmux-portfolio history
+tmux-portfolio close <terminalId>
+tmux-portfolio stop
 ```
 
 命令中的 terminalId 对应 status 显示的 sessionId。review 在真实 TTY 中显示本次申请，输入 yes 批准或 no 拒绝。申请未指定工作区、且 CLI 未传 --workspace 时，提示中会显示当前目录。close 和 stop 也需要交互确认。stop 保留服务器外的 tmux 进程，逻辑授权全部失效。
@@ -73,47 +73,47 @@ tmux-profolio stop
 
 ### 配置文件
 
-在「设置」底部查看配置路径，或运行 `tmux-profolio status` 查看 `configPath`。服务按自己的可执行文件位置确定路径，从不同工作区启动时使用同一份配置。
+在「设置」底部查看配置路径，或运行 `tmux-portfolio status` 查看 `configPath`。服务按自己的可执行文件位置确定路径，从不同工作区启动时使用同一份配置。
 
 | 启动方式 | 默认保存位置 |
 | --- | --- |
-| `cargo run --locked` | `target/debug/tmux-profolio.json` |
-| 本地发布构建 | `target/release/tmux-profolio.json` |
-| 便携包 | 解压目录下的 `bin/tmux-profolio.json` |
-| 安装目录不可写，例如普通用户运行 Debian 包 | `$XDG_DATA_HOME/tmuxserver/tmux-profolio.json`，未设置时使用 `~/.local/share/tmuxserver/tmux-profolio.json` |
+| `cargo run --locked` | `target/debug/tmux-portfolio.json` |
+| 本地发布构建 | `target/release/tmux-portfolio.json` |
+| 便携包 | 解压目录下的 `bin/tmux-portfolio.json` |
+| 安装目录不可写，例如普通用户运行 Debian 包 | `$XDG_DATA_HOME/tmuxserver/tmux-portfolio.json`，未设置时使用 `~/.local/share/tmuxserver/tmux-portfolio.json` |
 
-JSON 中的 `appearance` 保存语言和主题，`policy` 包含工作区策略、审批、评分、模板、脱密和 AI 审核设置。`port` 默认为 17300。用 `tmux-profolio serve --port 17301` 成功绑定新端口后会记住它，`--port 0` 仅本次使用随机端口。
+JSON 中的 `appearance` 保存语言和主题，`policy` 包含工作区策略、审批、评分、模板、脱密和 AI 审核设置。`port` 默认为 17300。用 `tmux-portfolio serve --port 17301` 成功绑定新端口后会记住它，`--port 0` 仅本次使用随机端口。
 
 从旧版升级时先运行 `tmuxserver stop`。首次创建配置时，程序导入原有 SQLite 策略及 `theme`、`language` 偏好。已有 JSON 时，程序以 JSON 为准。界面切换外观、语言时立即保存，策略和 AI 配置在点击保存并确认后写入。文件权限为 `0600`，包含明文脱密关键词。迁移便携版时请一并复制该文件。
 
-手动编辑前先执行 `tmux-profolio stop`。保存后重新启动服务。配置无效时，服务会中止启动并保留文件，运行 `tmux-profolio serve` 可查看具体错误。`config --out` 与 `configure` 只导出和导入 `policy` 部分。
+手动编辑前先执行 `tmux-portfolio stop`。保存后重新启动服务。配置无效时，服务会中止启动并保留文件，运行 `tmux-portfolio serve` 可查看具体错误。`config --out` 与 `configure` 只导出和导入 `policy` 部分。
 
 ## 安装 Agent Skill
 
-在「设置 → Agent 连接」点击「安装 Skill」，再点击目标按钮。首次安装会自动创建目录，已安装相同内容时不会重复写入。已有不同内容时可取消或确认覆盖。只写入目标下的 `tmux-profolio/SKILL.md`，保留其他文件。
+在「设置 → Agent 连接」点击「安装 Skill」，再点击目标按钮。首次安装会自动创建目录，已安装相同内容时不会重复写入。已有不同内容时可取消或确认覆盖。只写入目标下的 `tmux-portfolio/SKILL.md`，保留其他文件。
 
 ![Skill 安装窗口，可选 Claude、Codex 或自定义目录](preview/install-zh.png)
 
 | 目标 | 默认安装文件 |
 |---|---|
-| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/tmux-profolio/SKILL.md` |
-| [Codex](https://developers.openai.com/codex/skills/) | `~/.agents/skills/tmux-profolio/SKILL.md` |
-| Codex 备选目录 | 勾选后使用 `~/.codex/skills/tmux-profolio/SKILL.md` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/tmux-portfolio/SKILL.md` |
+| [Codex](https://developers.openai.com/codex/skills/) | `~/.agents/skills/tmux-portfolio/SKILL.md` |
+| Codex 备选目录 | 勾选后使用 `~/.codex/skills/tmux-portfolio/SKILL.md` |
 | 自定义目录 | 选择或输入存放各个 Skill 的父目录，例如 `~/projects/demo/.claude/skills` |
 
-Claude 和 Codex 备选目录分别支持绝对路径形式的 CLAUDE_CONFIG_DIR 和 CODEX_HOME。自定义路径支持绝对路径和 `~/`，无需再输入末尾的 tmux-profolio。没有 zenity 时可手动输入路径。
+Claude 和 Codex 备选目录分别支持绝对路径形式的 CLAUDE_CONFIG_DIR 和 CODEX_HOME。自定义路径支持绝对路径和 `~/`，无需再输入末尾的 tmux-portfolio。没有 zenity 时可手动输入路径。
 
-[Skill](skills/tmux-profolio/SKILL.md) 已内置在程序中，安装时会填入当前本机 MCP 地址。安装不会修改客户端连接配置或授予终端权限。若尚未连接，在安装窗口复制 MCP 地址并添加到 Agent 的 Streamable HTTP 配置。重新加载 Agent 或打开新会话后，可要求它通过 tmux-profolio 调用 relay.help 验证连接。
+[Skill](skills/tmux-portfolio/SKILL.md) 已内置在程序中，安装时会填入当前本机 MCP 地址。安装不会修改客户端连接配置或授予终端权限。若尚未连接，在安装窗口复制 MCP 地址并添加到 Agent 的 Streamable HTTP 配置。重新加载 Agent 或打开新会话后，可要求它通过 tmux-portfolio 调用 relay.help 验证连接。
 
 ## 演练
 
 ### 连接并申请一个新终端
 
-1. 打开「设置」，点击「复制 MCP 地址」。在 Agent 客户端新增一个 MCP 服务，名称填 `tmux-profolio`，传输选有状态的 Streamable HTTP，URL 粘贴刚复制的地址。默认值是 `http://127.0.0.1:17300/api/mcp`。无需登录和密钥。
+1. 打开「设置」，点击「复制 MCP 地址」。在 Agent 客户端新增一个 MCP 服务，名称填 `tmux-portfolio`，传输选有状态的 Streamable HTTP，URL 粘贴刚复制的地址。默认值是 `http://127.0.0.1:17300/api/mcp`。无需登录和密钥。
 2. 重载 Agent，让它先调用 `relay.help`，参数为 `{}`。看到工具目录后，点击「复制提示词」并粘贴到聊天框。也可以按下面的练习手动指定别名。两种方式选一种，避免提交两次申请。
 3. 如要复现截图，可以发送这段话。
 
-> 请用 tmux-profolio Skill 调用 shell.open，参数为 {"alias":"build","purpose":"运行示例项目测试","reuse":false}。我会选择工作区。请保留同一个 MCP 连接，用返回的 requestId 查询 relay.status。获批后用 shell.list_sessions 核对终端，告诉我编号、别名和工作区，先不要执行命令。
+> 请用 tmux-portfolio Skill 调用 shell.open，参数为 {"alias":"build","purpose":"运行示例项目测试","reuse":false}。我会选择工作区。请保留同一个 MCP 连接，用返回的 requestId 查询 relay.status。获批后用 shell.list_sessions 核对终端，告诉我编号、别名和工作区，先不要执行命令。
 
 ![待审批页显示 shell.open 申请以及允许接入并创建 Bash 按钮](preview/open-zh.png)
 
@@ -131,7 +131,7 @@ Claude 和 Codex 备选目录分别支持绝对路径形式的 CLAUDE_CONFIG_DIR
 ```mermaid
 sequenceDiagram
     participant A as Agent
-    participant S as tmux profolio
+    participant S as tmux portfolio
     participant U as 本机用户
     A->>S: shell.open
     S-->>A: pending + requestId
@@ -231,15 +231,15 @@ fs.upload 和 fs.download 使用同一 MCP 工具完成传输。示例为下载�
 在管理窗口中配置工作区、命令模板、风险评分、名单、脱密和本机 AI。命令行也可导出配置，编辑 JSON 后先检查再确认替换。配置文件可能包含未脱密的关键词，需妥善保管。
 
 ```bash
-tmux-profolio config --out policy.json
-tmux-profolio configure policy.json --check
-tmux-profolio configure policy.json
-tmux-profolio simulate 'pwd' --workspace .
-tmux-profolio seed risk
-tmux-profolio seed whitelist
-tmux-profolio ai status
-tmux-profolio ai test
-tmux-profolio ai reset
+tmux-portfolio config --out policy.json
+tmux-portfolio configure policy.json --check
+tmux-portfolio configure policy.json
+tmux-portfolio simulate 'pwd' --workspace .
+tmux-portfolio seed risk
+tmux-portfolio seed whitelist
+tmux-portfolio ai status
+tmux-portfolio ai test
+tmux-portfolio ai reset
 ```
 
 - reviewMode 默认 manual。semi 允许符合条件的低风险或白名单命令，auto 放行符合条件的非关键风险操作。内置硬拒绝始终生效。规则支持 exact、prefix、regex 和工作区作用域。正则采用 Rust regex 语法。内置风险规则默认参与评估，seed 可导入编辑。
@@ -266,18 +266,18 @@ tmux-profolio ai reset
 ![历史与导出页中的搜索、分页和导出操作](preview/history-zh.png)
 
 ```bash
-tmux-profolio stats
-tmux-profolio health
-tmux-profolio query commands --search pwd --out commands.csv
-tmux-profolio query audit --out audit.json
-tmux-profolio query sessions --status closed
-tmux-profolio query ai
-tmux-profolio query frames --session-id <terminalId> --out output.json
-tmux-profolio recording <terminalId> --out timeline.json
-tmux-profolio backup
+tmux-portfolio stats
+tmux-portfolio health
+tmux-portfolio query commands --search pwd --out commands.csv
+tmux-portfolio query audit --out audit.json
+tmux-portfolio query sessions --status closed
+tmux-portfolio query ai
+tmux-portfolio query frames --session-id <terminalId> --out output.json
+tmux-portfolio recording <terminalId> --out timeline.json
+tmux-portfolio backup
 ```
 
-query 支持按编号、会话、Agent、风险、状态、关键词及 Unix 秒时间范围筛选。导出文件不会覆盖已有文件。recording 提供命令时间线，frames 提供带时间戳的完整行和截断标记。人工操作的回显可能进入记录。批量操作使用 `tmux-profolio batch <close|revoke|reject|purge> <编号> ...`。purge 只清除已关闭会话的历史。升级前请停止旧服务。首次打开 v1 数据库会在同目录生成 state-v1-*.sqlite3 备份并迁移到 v2。旧审计仍保存在 audit，旧命令不会自动补齐新字段。
+query 支持按编号、会话、Agent、风险、状态、关键词及 Unix 秒时间范围筛选。导出文件不会覆盖已有文件。recording 提供命令时间线，frames 提供带时间戳的完整行和截断标记。人工操作的回显可能进入记录。批量操作使用 `tmux-portfolio batch <close|revoke|reject|purge> <编号> ...`。purge 只清除已关闭会话的历史。升级前请停止旧服务。首次打开 v1 数据库会在同目录生成 state-v1-*.sqlite3 备份并迁移到 v2。旧审计仍保存在 audit，旧命令不会自动补齐新字段。
 
 ## 本机边界和数据
 
@@ -289,7 +289,7 @@ SQLite 位于 `$XDG_DATA_HOME/tmuxserver/state.sqlite3`，默认在 ~/.local/sha
 
 | 现象 | 检查和处理 |
 | --- | --- |
-| GUI 没有启动 | 在终端运行 `tmux-profolio serve` 查看错误。检查图形环境、tmux、端口和 JSON。已运行旧服务时先停止旧版 |
+| GUI 没有启动 | 在终端运行 `tmux-portfolio serve` 查看错误。检查图形环境、tmux、端口和 JSON。已运行旧服务时先停止旧版 |
 | 已安装 Skill，Agent 仍找不到工具 | 在 MCP 客户端核对 URL 与传输方式，重载客户端，再用 `relay.help` 验证 |
 | 申请过期或重复出现 | 每次申请只提交一次。用同一个 MCP 逻辑连接及原 `requestId` 查询。过期后请用户确认是否仍需执行 |
 | `SESSION_EXCLUSIVE` | 有人正在接管，等可写客户端分离。旁观使用只读连接 |

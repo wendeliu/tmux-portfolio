@@ -73,7 +73,7 @@ fn peer_uid(stream: &UnixStream) -> Result<u32> {
 }
 pub fn request(action: Admin) -> Result<Value> {
     let mut stream =
-        UnixStream::connect(socket()?).context("cannot reach service, run tmux-profolio serve")?;
+        UnixStream::connect(socket()?).context("cannot reach service, run tmux-portfolio serve")?;
     ensure!(
         peer_uid(&stream)? == geteuid().as_raw(),
         "invalid service uid"
@@ -116,7 +116,7 @@ async fn handle(mut stream: tokio::net::UnixStream, state: Shared) -> Result<()>
             detail["solution"] = json!("缩小配置或分批提交");
         } else {
             detail["message"] = json!("管理请求字段缺失、类型不正确或操作名无效");
-            detail["solution"] = json!("检查参数和客户端版本，使用 tmux-profolio --help 查阅命令");
+            detail["solution"] = json!("检查参数和客户端版本，使用 tmux-portfolio --help 查阅命令");
         }
         stream.write_all(&serde_json::to_vec(&detail)?).await?;
         return Ok(());

@@ -1,6 +1,6 @@
-# tmux profolio illustrated user guide
+# tmux portfolio illustrated user guide
 
-**[简体中文](GUIDE.zh-CN.md)** · [Project overview](README.md) · [Bundled Skill](skills/tmux-profolio/SKILL.md)
+**[简体中文](GUIDE.zh-CN.md)** · [Project overview](README.md) · [Bundled Skill](skills/tmux-portfolio/SKILL.md)
 
 Start a personal terminal, let an agent request its own `build` session, approve one `pwd` command and check the result in the audit history. The screenshots show the English interface in the Light theme with fictional paths, clients, IDs and records. Substitute your own directory and the IDs returned by your service.
 
@@ -8,50 +8,50 @@ Start a personal terminal, let an agent request its own `build` session, approve
 
 ## Installation
 
-tmux profolio runs on Linux under one local account. The desktop uses X11 or Wayland and OpenGL. The examples use Ubuntu 24.04, Bash and tmux 3.4. The packaged x86-64 binaries require glibc 2.39 or newer.
+tmux portfolio runs on Linux under one local account. The desktop uses X11 or Wayland and OpenGL. The examples use Ubuntu 24.04, Bash and tmux 3.4. The packaged x86-64 binaries require glibc 2.39 or newer.
 
 | Starting point | How to launch |
 | --- | --- |
-| A Debian package | Run `sudo apt install ./tmux-profolio_0.3.0_amd64.deb` in its directory. Open **tmux profolio** from the applications menu. |
-| A portable archive | Extract `tmux-profolio-0.3.0-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-profolio` from that directory. |
+| A Debian package | Run `sudo apt install ./tmux-portfolio_0.3.0_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
+| A portable archive | Extract `tmux-portfolio-0.3.0-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
 | Source code | Install stable Rust and Cargo, then run the commands below. |
 
 ```bash
 sudo apt install build-essential git tmux gnome-terminal zenity fonts-noto-cjk
-git clone https://github.com/wendeliu/tmux-profolio.git
-cd tmux-profolio
+git clone https://github.com/wendeliu/tmux-portfolio.git
+cd tmux-portfolio
 cargo build --locked --release
-./target/release/tmux-profolio
+./target/release/tmux-portfolio
 ```
 
 The window starts the background service. The footer shows the connection status, MCP URL and review mode. On first launch, click the gear **设置** in the lower left and select **English** next to **语言 / Language**. The sidebar collapses to icons in narrow windows.
 
-CLI examples assume `tmux-profolio` is on your PATH. After building from source, run `export PATH="$PWD/target/release:$PATH"` from the project root in the shell you will use for those examples.
+CLI examples assume `tmux-portfolio` is on your PATH. After building from source, run `export PATH="$PWD/target/release:$PATH"` from the project root in the shell you will use for those examples.
 
 ## First terminal
 
-1. Create a practice directory with `mkdir -p "$HOME/profolio-demo"`. Open **Terminals → Browse** and select it. The screenshots use `/work/demo` as an example.
+1. Create a practice directory with `mkdir -p "$HOME/portfolio-demo"`. Open **Terminals → Browse** and select it. The screenshots use `/work/demo` as an example.
 2. Click **New & connect**. A system terminal opens. Run `pwd` to check the working directory and then `export DEMO=ready`.
 3. Press `Ctrl+b`, release both keys and press `d` to detach. On the same terminal card, click **Connect**. Run `echo "$DEMO"`. If it prints `ready`, you have rejoined the same Bash session.
 4. Detach to leave jobs running. Running `exit` or confirming **End session** ends that session and its jobs.
 
 ![The personal dev-server session and the agent-owned build session have different controls](preview/light.png)
 
-The first card belongs to you. The second belongs to an agent and has a **Revoke** button. Each card shows the workspace and how many writers and viewers are attached. Click the terminal ID to copy it. The service uses private tmux instances. Use the GUI or `tmux-profolio connect` to reach them.
+The first card belongs to you. The second belongs to an agent and has a **Revoke** button. Each card shows the workspace and how many writers and viewers are attached. Click the terminal ID to copy it. The service uses private tmux instances. Use the GUI or `tmux-portfolio connect` to reach them.
 
 ### Headless operation
 
-On a machine without a desktop, start `tmux-profolio serve` in one terminal. In a second terminal, run `tmux-profolio status` and `tmux-profolio create . --alias local`. Copy the returned `sessionId`. In these examples, replace angle-bracket placeholders before running each command.
+On a machine without a desktop, start `tmux-portfolio serve` in one terminal. In a second terminal, run `tmux-portfolio status` and `tmux-portfolio create . --alias local`. Copy the returned `sessionId`. In these examples, replace angle-bracket placeholders before running each command.
 
 | Task | Command |
 | --- | --- |
-| Attach in the current terminal | `tmux-profolio connect <sessionId>` |
-| Watch without taking over | `tmux-profolio connect <sessionId> --readonly` |
-| Open GNOME Terminal on a desktop | `tmux-profolio connect <sessionId> --window` |
-| Review a request | `tmux-profolio review <requestId> --workspace /absolute/project` |
-| Revoke one session or disconnect one client | `tmux-profolio revoke <sessionId>` or `tmux-profolio disconnect <agentId>` |
-| End one session | `tmux-profolio close <sessionId>` |
-| Stop the background service | `tmux-profolio stop` |
+| Attach in the current terminal | `tmux-portfolio connect <sessionId>` |
+| Watch without taking over | `tmux-portfolio connect <sessionId> --readonly` |
+| Open GNOME Terminal on a desktop | `tmux-portfolio connect <sessionId> --window` |
+| Review a request | `tmux-portfolio review <requestId> --workspace /absolute/project` |
+| Revoke one session or disconnect one client | `tmux-portfolio revoke <sessionId>` or `tmux-portfolio disconnect <agentId>` |
+| End one session | `tmux-portfolio close <sessionId>` |
+| Stop the background service | `tmux-portfolio stop` |
 
 Review, close and stop require an interactive terminal. Read the prompt and enter `yes` or `no`. If the request and the review command both omit the workspace, check the current directory shown in the prompt. Closing the GUI leaves the service running. Stopping the service invalidates grants while managed tmux processes continue to run.
 
@@ -66,20 +66,20 @@ Review, close and stop require an interactive terminal. Read the prompt and ente
 
 ### Configuration and upgrades
 
-The service writes `tmux-profolio.json` beside its executable. A different shell working directory does not change this location.
+The service writes `tmux-portfolio.json` beside its executable. A different shell working directory does not change this location.
 
 | Launch method | Default location |
 | --- | --- |
-| `cargo run --locked` | `target/debug/tmux-profolio.json` |
-| Local release build | `target/release/tmux-profolio.json` |
-| Portable archive | `bin/tmux-profolio.json` inside the extracted directory |
-| Read-only installation directory, such as a Debian install | `$XDG_DATA_HOME/tmuxserver/tmux-profolio.json` or `~/.local/share/tmuxserver/tmux-profolio.json` |
+| `cargo run --locked` | `target/debug/tmux-portfolio.json` |
+| Local release build | `target/release/tmux-portfolio.json` |
+| Portable archive | `bin/tmux-portfolio.json` inside the extracted directory |
+| Read-only installation directory, such as a Debian install | `$XDG_DATA_HOME/tmuxserver/tmux-portfolio.json` or `~/.local/share/tmuxserver/tmux-portfolio.json` |
 
-The `appearance` object holds `language` (`zh` or `en`) and `theme` (`dark`, `light`, `xp` or `macos`). The `policy` object holds workspace policies, review modes, risk scoring, templates, redaction and AI settings. The default `port` is 17300. A successful `tmux-profolio serve --port 17301` remembers that port. Use `--port 0` for a temporary free port.
+The `appearance` object holds `language` (`zh` or `en`) and `theme` (`dark`, `light`, `xp` or `macos`). The `policy` object holds workspace policies, review modes, risk scoring, templates, redaction and AI settings. The default `port` is 17300. A successful `tmux-portfolio serve --port 17301` remembers that port. Use `--port 0` for a temporary free port.
 
-When upgrading from tmuxserver, run the original `tmuxserver stop` command first. On first creation, the service imports the previous SQLite policy and the old `language` and `theme` files. Existing JSON takes precedence. Install the renamed `tmux-profolio` Skill for your agent.
+When upgrading from tmuxserver, run the original `tmuxserver stop` command first. On first creation, the service imports the previous SQLite policy and the old `language` and `theme` files. Existing JSON takes precedence. Install the renamed `tmux-portfolio` Skill for your agent.
 
-Stop the service before editing the JSON, then restart it. An invalid file stops startup and remains intact. Run `tmux-profolio serve` in a terminal to locate the error. The file is private to the owner (mode `0600`) and contains literal redaction keywords. Keep it out of version control. Copy it with the executable if you move a portable installation.
+Stop the service before editing the JSON, then restart it. An invalid file stops startup and remains intact. Run `tmux-portfolio serve` in a terminal to locate the error. The file is private to the owner (mode `0600`) and contains literal redaction keywords. Keep it out of version control. Copy it with the executable if you move a portable installation.
 
 ## Connect an agent
 
@@ -91,16 +91,16 @@ Open **Settings → Install Skill**. Select a target. The installer creates the 
 
 | Target | Default destination |
 | --- | --- |
-| Claude Code | `~/.claude/skills/tmux-profolio/SKILL.md` |
-| Codex | `~/.agents/skills/tmux-profolio/SKILL.md` |
-| Alternate Codex directory | Check the alternate option for `~/.codex/skills/tmux-profolio/SKILL.md` |
-| Custom directory | Choose a parent like `~/projects/demo/.claude/skills`. The installer appends `tmux-profolio/SKILL.md`. |
+| Claude Code | `~/.claude/skills/tmux-portfolio/SKILL.md` |
+| Codex | `~/.agents/skills/tmux-portfolio/SKILL.md` |
+| Alternate Codex directory | Check the alternate option for `~/.codex/skills/tmux-portfolio/SKILL.md` |
+| Custom directory | Choose a parent like `~/projects/demo/.claude/skills`. The installer appends `tmux-portfolio/SKILL.md`. |
 
 Absolute `CLAUDE_CONFIG_DIR` and `CODEX_HOME` values override the Claude and alternate Codex roots respectively. You can type the directory if Zenity is unavailable.
 
 ### Register the local MCP endpoint
 
-1. Click **Copy MCP URL**. In the client's MCP settings, add a server named `tmux-profolio`. Choose stateful Streamable HTTP and paste the full URL. The default is `http://127.0.0.1:17300/api/mcp`. Access uses local approval without a login or key.
+1. Click **Copy MCP URL**. In the client's MCP settings, add a server named `tmux-portfolio`. Choose stateful Streamable HTTP and paste the full URL. The default is `http://127.0.0.1:17300/api/mcp`. Access uses local approval without a login or key.
 2. Reload the client or start a session that has loaded the Skill. Ask it to call `relay.help` with `{}`. The tool list confirms that the connection works. Installing the Skill alone does not register a server or grant terminal access.
 3. Use **Copy prompt** to request a dedicated terminal, or follow the named example below. Choose one method to avoid duplicate requests.
 
@@ -110,7 +110,7 @@ Absolute `CLAUDE_CONFIG_DIR` and `CODEX_HOME` values override the Claude and alt
 
 Send this message to the agent.
 
-> Use the tmux-profolio Skill. Call shell.open once with {"alias":"build","purpose":"Run the demo tests","reuse":false}. I will choose the workspace. Keep the same logical MCP session and poll relay.status with the returned requestId. After approval, verify ownership with shell.list_sessions, report the ID, alias and workspace, and wait before running commands.
+> Use the tmux-portfolio Skill. Call shell.open once with {"alias":"build","purpose":"Run the demo tests","reuse":false}. I will choose the workspace. Keep the same logical MCP session and poll relay.status with the returned requestId. After approval, verify ownership with shell.list_sessions, report the ID, alias and workspace, and wait before running commands.
 
 ![Approvals shows the purpose, selected workspace, creation parameters and time left](preview/open-en.png)
 
@@ -129,7 +129,7 @@ In the default manual mode, check `sessionId`, `purpose` and the full `command`.
 ```mermaid
 sequenceDiagram
     participant A as Agent
-    participant S as tmux profolio
+    participant S as tmux portfolio
     participant U as Local operator
     A->>S: shell.open
     S-->>A: pending + requestId
@@ -224,10 +224,10 @@ Type `pwd` into **Simulate saved policy** and click **Evaluate only**. Inspect `
 Export a private copy of the policy before experimenting. `configure` imports only the policy object, while the full settings file also contains appearance and port.
 
 ```bash
-tmux-profolio config --out policy.json
-tmux-profolio configure policy.json --check
-tmux-profolio configure policy.json
-tmux-profolio simulate 'pwd' --workspace .
+tmux-portfolio config --out policy.json
+tmux-portfolio configure policy.json --check
+tmux-portfolio configure policy.json
+tmux-portfolio simulate 'pwd' --workspace .
 ```
 
 ## Local AI review
@@ -237,7 +237,7 @@ tmux-profolio simulate 'pwd' --workspace .
 1. Open **Settings → AI review API → Configure API**. Enter the full local HTTP endpoint with `127.0.0.1` and an explicit port. Set the model and choose `openai-chat`, `anthropic-messages` or `custom-json` to match your service.
 2. Expect a JSON decision such as `{"decision":"reject","reason":"Purpose is unclear"}`. Expand the review instructions to adjust context, timeout and retries.
 3. Check active work before enabling and saving. Saving AI settings also invalidates pending requests, queued jobs and transfers. Click **Test saved API**, then **Refresh status** for the result.
-4. If failures pause the queue, correct the URL, model or response format, test again and choose **Resume queue**. CLI equivalents include `tmux-profolio ai status`, `tmux-profolio ai test` and `tmux-profolio ai reset`.
+4. If failures pause the queue, correct the URL, model or response format, test again and choose **Resume queue**. CLI equivalents include `tmux-portfolio ai status`, `tmux-portfolio ai test` and `tmux-portfolio ai reset`.
 
 The optional reviewer receives filtered command details, purpose, risk and selected history for eligible non-critical commands or ordinary input. Unresolved cases fall back to manual review. Session creation, reassignment and chunked transfers require a person.
 
@@ -250,16 +250,16 @@ Use **Overview** to refresh metrics and verify a database backup. Open **History
 ![Search and export controls above the demo command history](preview/history-en.png)
 
 ```bash
-tmux-profolio stats
-tmux-profolio health
-tmux-profolio query commands --search pwd --out commands.csv
-tmux-profolio query audit --out audit.json
-tmux-profolio query sessions --status closed
-tmux-profolio query ai
-tmux-profolio backup
+tmux-portfolio stats
+tmux-portfolio health
+tmux-portfolio query commands --search pwd --out commands.csv
+tmux-portfolio query audit --out audit.json
+tmux-portfolio query sessions --status closed
+tmux-portfolio query ai
+tmux-portfolio backup
 ```
 
-`tmux-profolio recording <sessionId> --out timeline.json` exports a timeline. `query frames --session-id <sessionId>` retrieves recorded lines. Exports require new paths. Inspect paths, command arguments, terminal echoes and raw output before sharing any file. Purging a closed session deletes its history.
+`tmux-portfolio recording <sessionId> --out timeline.json` exports a timeline. `query frames --session-id <sessionId>` retrieves recorded lines. Exports require new paths. Inspect paths, command arguments, terminal echoes and raw output before sharing any file. Purging a closed session deletes its history.
 
 ### Local data and permissions
 
@@ -271,7 +271,7 @@ Session registration, policy snapshots and history live in `$XDG_DATA_HOME/tmuxs
 
 | Symptom | Next step |
 | --- | --- |
-| Window fails to start | Run `tmux-profolio serve` in a terminal for diagnostics. Check the display, tmux, port and JSON. Stop an older service before upgrading. |
+| Window fails to start | Run `tmux-portfolio serve` in a terminal for diagnostics. Check the display, tmux, port and JSON. Stop an older service before upgrading. |
 | Skill installed but tools missing | Check the client's full MCP URL and transport, reload it and try `relay.help`. For HTTP 403 check the local Host and Origin. |
 | Request expires or appears twice | Poll the original request ID on the same logical connection. Confirm the task is still needed before requesting it again. |
 | `SESSION_EXCLUSIVE` | Wait for the last writable client to detach. Use **Watch** for observation. |

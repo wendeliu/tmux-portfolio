@@ -30,7 +30,7 @@ pub fn run() -> Result<()> {
     let state = request(Admin::Status)?;
     anyhow::ensure!(
         state["configPath"].is_string(),
-        "Older service detected. Stop it with tmux-profolio stop and reopen tmux profolio."
+        "Older service detected. Stop it with tmux-portfolio stop and reopen tmux portfolio."
     );
     let appearance: Appearance = serde_json::from_value(state["appearance"].clone())?;
     let options = eframe::NativeOptions {

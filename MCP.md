@@ -1,4 +1,4 @@
-# tmux profolio Agent 使用指南
+# tmux portfolio Agent 使用指南
 
 ## overview
 
@@ -36,4 +36,4 @@ shell.recv 消费完整行，shell.capture 读取最近最多 100 行且不移�
 
 工具失败时读取 structuredContent 中的 error、message 和 solution。字段错误还会指出 field。审批后执行失败也要检查 relay.status 返回的 status。先核对已有操作结果，再决定是否需要重试。用 relay.help 传 {"error":"错误码"} 查询原因和建议。
 
-连接被拒时请用户检查 tmux-profolio status 和监听端口。HTTP 403 时核实本机地址、Host 和 Origin。MCP 会话过期时重新初始化并按需申请恢复。HTTP 载荷过大时改用分片传输。不要在用途或错误报告中附带凭据。
+连接被拒时请用户检查 tmux-portfolio status 和监听端口。HTTP 403 时核实本机地址、Host 和 Origin。MCP 会话过期时重新初始化并按需申请恢复。HTTP 载荷过大时改用分片传输。不要在用途或错误报告中附带凭据。

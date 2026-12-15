@@ -23,7 +23,7 @@ impl Installer {
     }
     fn run(&mut self, root: PathBuf, url: &str, overwrite: bool, lang: Language) {
         self.confirm = None;
-        let path = root.join("tmux-profolio/SKILL.md");
+        let path = root.join("tmux-portfolio/SKILL.md");
         let result = match skill::install(&root, url, overwrite) {
             Ok(Outcome::Installed) => (
                 true,
@@ -61,7 +61,7 @@ impl Installer {
             if ui.button(label).clicked() {
                 self.run(root.to_owned(), url, false, lang);
             }
-            ui.label(root.join("tmux-profolio/SKILL.md").display().to_string());
+            ui.label(root.join("tmux-portfolio/SKILL.md").display().to_string());
         });
     }
     pub(super) fn show(&mut self, ctx: &egui::Context, url: &str, lang: Language) {
@@ -92,7 +92,7 @@ impl Installer {
             .vscroll(true)
             .show(ctx, |ui| {
                 ui.heading(crate::NAME);
-                ui.label(lang.pick("选择目标后将写入 tmux-profolio/SKILL.md。安装不会修改 Agent 的 MCP 配置。", "Pick a target to write tmux-profolio/SKILL.md. Your MCP client settings stay unchanged."));
+                ui.label(lang.pick("选择目标后将写入 tmux-portfolio/SKILL.md。安装不会修改 Agent 的 MCP 配置。", "Pick a target to write tmux-portfolio/SKILL.md. Your MCP client settings stay unchanged."));
                 ui.horizontal_wrapped(|ui| {
                     ui.monospace(url);
                     if ui.button(lang.pick("复制 MCP 地址", "Copy MCP URL")).clicked() {
@@ -107,7 +107,7 @@ impl Installer {
                         ui.visuals().warn_fg_color,
                         lang.pick("已有同名文件，内容不同。覆盖将替换原有修改。", "A different SKILL.md already exists. Overwriting will replace your changes."),
                     );
-                    ui.label(root.join("tmux-profolio/SKILL.md").display().to_string());
+                    ui.label(root.join("tmux-portfolio/SKILL.md").display().to_string());
                     ui.horizontal(|ui| {
                         if ui.button(lang.pick("取消", "Cancel")).clicked() {
                             self.confirm = None;
@@ -142,7 +142,7 @@ impl Installer {
                     }
                     ui.separator();
                     ui.strong(lang.pick("自定义目录", "Custom directory"));
-                    ui.label(lang.pick("选择存放各个 Skill 的父目录，程序会创建 tmux-profolio 子目录。", "Select the parent skills directory. A tmux-profolio subdirectory will be created."));
+                    ui.label(lang.pick("选择存放各个 Skill 的父目录，程序会创建 tmux-portfolio 子目录。", "Select the parent skills directory. A tmux-portfolio subdirectory will be created."));
                     ui.horizontal_wrapped(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.custom)
@@ -195,12 +195,12 @@ mod tests {
     #[test]
     fn install_from_window() {
         // Use a child with an isolated home so even a misplaced click cannot touch real skills.
-        if env::var_os("TMUX_PROFOLIO_SKILL_TEST_HOME").is_none() {
+        if env::var_os("TMUX_PORTFOLIO_SKILL_TEST_HOME").is_none() {
             let temp = tempfile::tempdir().unwrap();
             let exit = std::process::Command::new(env::current_exe().unwrap())
                 .args(["--exact", "ui::installer::tests::install_from_window"])
                 .env("HOME", temp.path())
-                .env("TMUX_PROFOLIO_SKILL_TEST_HOME", temp.path())
+                .env("TMUX_PORTFOLIO_SKILL_TEST_HOME", temp.path())
                 .env_remove("CLAUDE_CONFIG_DIR")
                 .env_remove("CODEX_HOME")
                 .status()
@@ -208,7 +208,7 @@ mod tests {
             assert!(exit.success());
             return;
         }
-        let home = PathBuf::from(env::var_os("TMUX_PROFOLIO_SKILL_TEST_HOME").unwrap());
+        let home = PathBuf::from(env::var_os("TMUX_PORTFOLIO_SKILL_TEST_HOME").unwrap());
         assert_eq!(env::home_dir().unwrap(), home);
         let ctx = egui::Context::default();
         let mut panel = Installer {
@@ -257,11 +257,11 @@ mod tests {
         ] {
             click(button);
             assert!(
-                home.join(folder).join("tmux-profolio/SKILL.md").is_file(),
+                home.join(folder).join("tmux-portfolio/SKILL.md").is_file(),
                 "{button}"
             );
         }
-        let path = home.join("custom/tmux-profolio/SKILL.md");
+        let path = home.join("custom/tmux-portfolio/SKILL.md");
         std::fs::write(&path, "mine").unwrap();
         click("安装到此目录");
         click("取消");

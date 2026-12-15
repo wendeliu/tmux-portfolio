@@ -1,10 +1,10 @@
-# tmux profolio
+# tmux portfolio
 
 > **终端内核致谢 · Terminal core credits**
 >
-> 感谢 Bruno Meilick 和 [tmux-mcp-rs](https://github.com/bnomei/tmux-mcp) 的贡献者。tmux profolio 的终端内核基于该项目的 Rust 库，用它托管会话、跟踪命令并与 tmux 交互。
+> 感谢 Bruno Meilick 和 [tmux-mcp-rs](https://github.com/bnomei/tmux-mcp) 的贡献者。tmux portfolio 的终端内核基于该项目的 Rust 库，用它托管会话、跟踪命令并与 tmux 交互。
 >
-> Thanks to Bruno Meilick and the [tmux-mcp-rs](https://github.com/bnomei/tmux-mcp) contributors. Their Rust library powers session management, command tracking, and tmux integration in tmux profolio.
+> Thanks to Bruno Meilick and the [tmux-mcp-rs](https://github.com/bnomei/tmux-mcp) contributors. Their Rust library powers session management, command tracking, and tmux integration in tmux portfolio.
 
 [中文](#中文) · [English](#english) · **[中文图文教程](GUIDE.zh-CN.md)** · **[Illustrated English guide](GUIDE.en.md)** · [MIT License](LICENSE)
 
@@ -24,7 +24,7 @@
 
 ### 控制 AI 能看到什么、能执行什么
 
-tmux profolio 在 Agent 和 tmux 之间提供本机 MCP 服务。**输出脱密降低隐私泄露风险，执行前审查帮助拦截恶意命令和误操作。**
+tmux portfolio 在 Agent 和 tmux 之间提供本机 MCP 服务。**输出脱密降低隐私泄露风险，执行前审查帮助拦截恶意命令和误操作。**
 
 | 环节 | 你可以怎样控制 |
 | --- | --- |
@@ -41,26 +41,26 @@ Bash 使用当前系统账号的权限。审批时请检查命令实际访问的
 
 ### 快速开始
 
-tmux profolio 是面向 Linux 单机用户的 Rust 原生程序。预编译包面向 x86_64，要求 glibc 2.39 或更新版本。以下示例使用 Ubuntu 24.04、tmux 3.4 和 Bash。
+tmux portfolio 是面向 Linux 单机用户的 Rust 原生程序。预编译包面向 x86_64，要求 glibc 2.39 或更新版本。以下示例使用 Ubuntu 24.04、tmux 3.4 和 Bash。
 
 先准备当前稳定版 Rust 和 Cargo。已有源码时，可直接在项目根目录执行最后一行。
 
 ```bash
 sudo apt install build-essential git tmux gnome-terminal zenity fonts-noto-cjk
-git clone https://github.com/wendeliu/tmux-profolio.git
-cd tmux-profolio
+git clone https://github.com/wendeliu/tmux-portfolio.git
+cd tmux-portfolio
 cargo run --locked
 ```
 
 管理窗口会自动启动本机服务。选择工作区，点击「新建并连接」即可打开个人终端。关闭管理窗口后，tmux 中的任务继续运行。
 
-已有发行包时，安装 `.deb` 后运行 `tmux-profolio`，或解压便携包后运行 `./bin/tmux-profolio`。
+已有发行包时，安装 `.deb` 后运行 `tmux-portfolio`，或解压便携包后运行 `./bin/tmux-portfolio`。
 
 ### 配置与升级
 
-服务把语言、主题、端口、审批策略、脱密规则和 AI 审核设置保存在**可执行文件旁的 `tmux-profolio.json`**。在「设置」底部可以查看实际路径。开发版默认使用 `target/debug/tmux-profolio.json`。如果安装目录不可写，程序会使用用户数据目录，默认是 `~/.local/share/tmuxserver/`。
+服务把语言、主题、端口、审批策略、脱密规则和 AI 审核设置保存在**可执行文件旁的 `tmux-portfolio.json`**。在「设置」底部可以查看实际路径。开发版默认使用 `target/debug/tmux-portfolio.json`。如果安装目录不可写，程序会使用用户数据目录，默认是 `~/.local/share/tmuxserver/`。
 
-从 tmuxserver 升级时，先用旧版的 `tmuxserver stop` 停止服务，再启动新版。第一次创建 JSON 时会导入旧版策略、语言和主题。使用 Agent 时，请在设置中安装新版 `tmux-profolio` Skill。手动修改 JSON 前先停止服务，修改后重新启动。配置包含脱密关键词，请妥善保管。
+从 tmuxserver 升级时，先用旧版的 `tmuxserver stop` 停止服务，再启动新版。第一次创建 JSON 时会导入旧版策略、语言和主题。使用 Agent 时，请在设置中安装新版 `tmux-portfolio` Skill。手动修改 JSON 前先停止服务，修改后重新启动。配置包含脱密关键词，请妥善保管。
 
 ### 连接 Claude Code、Codex 或其他 MCP 客户端
 
@@ -79,7 +79,7 @@ Agent 可以在申请终端前调用 `relay.help`。传 `{}` 查看全部 24 个
 
 [深色](preview/dark.png) · [浅色](preview/light.png) · [复古 XP](preview/xp.png) · [macOS](preview/mac.png)
 
-[完整使用指南](GUIDE.zh-CN.md) · [Agent MCP 指南](MCP.md) · [内置 Skill](skills/tmux-profolio/SKILL.md) · [命令行与构建](#cli-and-build)
+[完整使用指南](GUIDE.zh-CN.md) · [Agent MCP 指南](MCP.md) · [内置 Skill](skills/tmux-portfolio/SKILL.md) · [命令行与构建](#cli-and-build)
 
 ## English
 
@@ -97,7 +97,7 @@ For example, keep a development server running in one terminal while an agent ru
 
 ### Control what AI agents can see and run
 
-tmux profolio provides a local Model Context Protocol (MCP) service between agents and tmux. **Output redaction helps keep private data out of agent responses. Reviewing commands before execution helps block malicious or unintended actions.**
+tmux portfolio provides a local Model Context Protocol (MCP) service between agents and tmux. **Output redaction helps keep private data out of agent responses. Reviewing commands before execution helps block malicious or unintended actions.**
 
 | Control | How it works |
 | --- | --- |
@@ -114,26 +114,26 @@ Bash runs with your operating system account’s permissions. When reviewing a c
 
 ### Quick start
 
-tmux profolio is a native Rust desktop app and CLI for a single Linux user. Prebuilt packages target x86_64 with glibc 2.39 or newer. The example below uses Ubuntu 24.04, tmux 3.4, and Bash.
+tmux portfolio is a native Rust desktop app and CLI for a single Linux user. Prebuilt packages target x86_64 with glibc 2.39 or newer. The example below uses Ubuntu 24.04, tmux 3.4, and Bash.
 
 Install stable Rust and Cargo first. If you already have the source, run the last command from the project root.
 
 ```bash
 sudo apt install build-essential git tmux gnome-terminal zenity fonts-noto-cjk
-git clone https://github.com/wendeliu/tmux-profolio.git
-cd tmux-profolio
+git clone https://github.com/wendeliu/tmux-portfolio.git
+cd tmux-portfolio
 cargo run --locked
 ```
 
 The desktop app starts the local service automatically. To switch from Chinese to English, click the gear (设置) at the bottom left and select **English** next to **语言 / Language**. Choose a workspace and select **New & connect** (新建并连接) to open a personal terminal. Closing the management window leaves tmux jobs running.
 
-For a packaged build, install the `.deb` and run `tmux-profolio`, or extract the portable archive and run `./bin/tmux-profolio`.
+For a packaged build, install the `.deb` and run `tmux-portfolio`, or extract the portable archive and run `./bin/tmux-portfolio`.
 
 ### Settings and upgrades
 
-The service saves language, theme, port, approval policies, redaction rules and AI review settings in **`tmux-profolio.json` beside the executable**. The bottom of Settings shows the active path. Development builds use `target/debug/tmux-profolio.json` by default. For a read-only installation directory, the service uses the user data directory, normally `~/.local/share/tmuxserver/`.
+The service saves language, theme, port, approval policies, redaction rules and AI review settings in **`tmux-portfolio.json` beside the executable**. The bottom of Settings shows the active path. Development builds use `target/debug/tmux-portfolio.json` by default. For a read-only installation directory, the service uses the user data directory, normally `~/.local/share/tmuxserver/`.
 
-When upgrading from tmuxserver, run the old `tmuxserver stop` command before opening the new version. The first launch imports existing policy, language and theme settings when creating the JSON file. Install the new `tmux-profolio` Skill in Settings if you use agents. Stop the service before editing the file and restart it afterwards. Keep the file private because it contains redaction keywords.
+When upgrading from tmuxserver, run the old `tmuxserver stop` command before opening the new version. The first launch imports existing policy, language and theme settings when creating the JSON file. Install the new `tmux-portfolio` Skill in Settings if you use agents. Stop the service before editing the file and restart it afterwards. Keep the file private because it contains redaction keywords.
 
 ### Connect Claude Code, Codex, or another MCP client
 
@@ -152,23 +152,23 @@ Select **简体中文** or **English** next to **语言 / Language** under [Sett
 
 [Dark](preview/dark.png) · [Light](preview/light.png) · [Retro XP](preview/xp.png) · [macOS](preview/mac.png)
 
-[Illustrated English guide](GUIDE.en.md) · [中文图文教程](GUIDE.zh-CN.md) · [MCP guide in Chinese](MCP.md) · [Bundled skill](skills/tmux-profolio/SKILL.md)
+[Illustrated English guide](GUIDE.en.md) · [中文图文教程](GUIDE.zh-CN.md) · [MCP guide in Chinese](MCP.md) · [Bundled skill](skills/tmux-portfolio/SKILL.md)
 
 ## CLI and build
 
-在无桌面环境中，先运行 `tmux-profolio serve`，再打开另一个终端管理会话。以下示例假设 `tmux-profolio` 已在 PATH 中。
+在无桌面环境中，先运行 `tmux-portfolio serve`，再打开另一个终端管理会话。以下示例假设 `tmux-portfolio` 已在 PATH 中。
 
-For headless use, start `tmux-profolio serve` in one terminal and manage sessions from another. These examples assume `tmux-profolio` is on your PATH.
+For headless use, start `tmux-portfolio serve` in one terminal and manage sessions from another. These examples assume `tmux-portfolio` is on your PATH.
 
 | 操作 · Action | 命令 · Command |
 | --- | --- |
-| 新建个人终端 · Create a personal terminal | `tmux-profolio create . --alias dev` |
-| 查看会话和申请编号 · Find session and request IDs | `tmux-profolio status` |
-| 旁观 · Watch | `tmux-profolio connect <sessionId> --readonly` |
-| 接管 · Take over | `tmux-profolio connect <sessionId>` |
-| 审批 · Review a request | `tmux-profolio review <requestId> --workspace /absolute/project` |
-| 收回授权 · Revoke access | `tmux-profolio revoke <sessionId>` |
-| 导出命令记录 · Export command history | `tmux-profolio query commands --out commands.csv` |
+| 新建个人终端 · Create a personal terminal | `tmux-portfolio create . --alias dev` |
+| 查看会话和申请编号 · Find session and request IDs | `tmux-portfolio status` |
+| 旁观 · Watch | `tmux-portfolio connect <sessionId> --readonly` |
+| 接管 · Take over | `tmux-portfolio connect <sessionId>` |
+| 审批 · Review a request | `tmux-portfolio review <requestId> --workspace /absolute/project` |
+| 收回授权 · Revoke access | `tmux-portfolio revoke <sessionId>` |
+| 导出命令记录 · Export command history | `tmux-portfolio query commands --out commands.csv` |
 
 从源码构建并运行测试。Build from source and run the tests.
 
@@ -190,6 +190,6 @@ cargo run --locked --example package
 
 ## License
 
-tmux profolio 采用 [MIT 许可证](LICENSE)。项目使用的 [tmux-mcp-rs 0.6.0](vendor/tmux-mcp/README.md) 保留 [Bruno Meilick 的版权声明和 MIT 许可证](vendor/tmux-mcp/LICENSE)。
+tmux portfolio 采用 [MIT 许可证](LICENSE)。项目使用的 [tmux-mcp-rs 0.6.0](vendor/tmux-mcp/README.md) 保留 [Bruno Meilick 的版权声明和 MIT 许可证](vendor/tmux-mcp/LICENSE)。
 
-tmux profolio is released under the [MIT License](LICENSE). The bundled [tmux-mcp-rs 0.6.0](vendor/tmux-mcp/README.md) retains [Bruno Meilick’s copyright notice and MIT license](vendor/tmux-mcp/LICENSE).
+tmux portfolio is released under the [MIT License](LICENSE). The bundled [tmux-mcp-rs 0.6.0](vendor/tmux-mcp/README.md) retains [Bruno Meilick’s copyright notice and MIT license](vendor/tmux-mcp/LICENSE).

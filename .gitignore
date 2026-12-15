@@ -5,6 +5,8 @@
 # Runtime preferences, databases and private exports
 tmux-profolio.json
 tmux-profolio.json.*
+tmux-portfolio.json
+tmux-portfolio.json.*
 *.sqlite3
 *.sqlite3-*
 *.sqlite

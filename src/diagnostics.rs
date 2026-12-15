@@ -316,7 +316,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     (
         "SOCKET_CHANGED",
         "tmux 套接字身份改变",
-        "停止操作，请用户执行 tmux-profolio health 核实实例",
+        "停止操作，请用户执行 tmux-portfolio health 核实实例",
     ),
     (
         "CONTROL_FAILED",
@@ -336,7 +336,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     (
         "TMUX_FAILED",
         "tmux 操作失败",
-        "请用户执行 tmux-profolio health 并核实终端是否存在",
+        "请用户执行 tmux-portfolio health 并核实终端是否存在",
     ),
     (
         "ROLLBACK_FAILED",
@@ -367,12 +367,12 @@ const CATALOG: &[(&str, &str, &str)] = &[
     (
         "UNKNOWN_ACTION",
         "管理操作不存在",
-        "用 tmux-profolio --help 查看管理命令",
+        "用 tmux-portfolio --help 查看管理命令",
     ),
     (
         "OPERATION_FAILED",
         "本机执行失败，详细原因未公开",
-        "先核实是否产生副作用，请用户查看管理端错误、审计和 tmux-profolio health",
+        "先核实是否产生副作用，请用户查看管理端错误、审计和 tmux-portfolio health",
     ),
 ];
 pub fn codes() -> Vec<&'static str> {

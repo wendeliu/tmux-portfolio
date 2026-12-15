@@ -12,7 +12,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const FILE: &str = "tmux-profolio.json";
+const FILE: &str = "tmux-portfolio.json";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -66,10 +66,19 @@ fn legacy<T: DeserializeOwned + Default>(path: PathBuf) -> T {
 
 // A package under /usr/bin is normally read-only. Never use the shell's
 // working directory, which may be an untrusted project selected for an agent.
+fn config_in(dir: &Path) -> PathBuf {
+    let path = dir.join(FILE);
+    let legacy = dir.join("tmux-profolio.json");
+    if path.symlink_metadata().is_err() && legacy.symlink_metadata().is_ok() {
+        legacy
+    } else {
+        path
+    }
+}
 pub fn location(data: &Path) -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let dir = exe.parent().context("missing executable directory")?;
-    let path = dir.join(FILE);
+    let path = config_in(dir);
     if path.symlink_metadata().is_ok() {
         return Ok(path);
     }
@@ -81,7 +90,7 @@ pub fn location(data: &Path) -> Result<PathBuf> {
                 io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
             ) =>
         {
-            Ok(data.join(FILE))
+            Ok(config_in(data))
         }
         Err(e) => Err(e).with_context(|| format!("cannot create settings in {}", dir.display())),
     }
