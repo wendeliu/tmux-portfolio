@@ -4,7 +4,7 @@
 
 Start a personal terminal, let an agent request its own `build` session, approve one `pwd` command and check the result in the audit history. The screenshots show the English interface in the Light theme with fictional paths, clients, IDs and records. Substitute your own directory and the IDs returned by your service.
 
-[Installation](#installation) · [First terminal](#first-terminal) · [Settings](#settings) · [Connect an agent](#connect-an-agent) · [First approval](#walkthrough) · [MCP tools](#mcp-tools) · [File transfers](#file-transfers) · [Redaction](#redaction) · [Policies](#policies) · [Local AI review](#local-ai-review) · [History](#history) · [Troubleshooting](#troubleshooting)
+[Installation](#installation) · [First terminal](#first-terminal) · [Settings](#settings) · [Connect an agent](#connect-an-agent) · [First approval](#walkthrough) · [MCP tools](#mcp-tools) · [File transfers](#file-transfers) · [Redaction](#redaction) · [Policies](#policies) · [AI review](#ai-review) · [History](#history) · [Troubleshooting](#troubleshooting)
 
 ## Installation
 
@@ -53,7 +53,7 @@ On a machine without a desktop, start `tmux-portfolio serve` in one terminal. In
 | End one session | `tmux-portfolio close <sessionId>` |
 | Stop the background service | `tmux-portfolio stop` |
 
-Review, close and stop require an interactive terminal. Read the prompt and enter `yes` or `no`. If the request and the review command both omit the workspace, check the current directory shown in the prompt. Closing the GUI leaves the service running. Stopping the service invalidates grants while managed tmux processes continue to run.
+Review, close and stop require an interactive terminal. Read the prompt and enter `yes` or `no`. Review uses the workspace requested by the agent. The optional `--workspace` flag checks that path and prevents approval on a mismatch. Closing the GUI leaves the service running. Stopping the service invalidates grants while managed tmux processes continue to run.
 
 ## Settings
 
@@ -61,7 +61,7 @@ Review, close and stop require an interactive terminal. Read the prompt and ente
 
 - **Agent connection** contains **Install Skill**, **Copy prompt** and **Copy MCP URL**. The copied prompt uses the current language and endpoint. Copy it again after changing the port.
 - **Appearance** offers [Dark](preview/dark.png), [Light](preview/light.png), [Retro XP](preview/xp.png) and [macOS](preview/mac.png). The language and theme change immediately. Terminal colors, command text, file paths and saved rule values stay as they are.
-- **AI review API** configures an optional local model. Start with the default manual review mode.
+- **AI review API** lets you test a model, customize review by connection and monitor pending work. See [AI review](#ai-review).
 - **Settings file** shows the actual file used by the running service. The CLI reports the same path in `status` under `configPath`.
 
 ### Configuration and upgrades
@@ -108,38 +108,40 @@ Absolute `CLAUDE_CONFIG_DIR` and `CODEX_HOME` values override the Claude and alt
 
 ### Review creation
 
-Send this message to the agent.
+Replace `/work/demo` with the absolute path of your practice directory before sending this message. Run `pwd -P` in that directory to find it.
 
-> Use the tmux-portfolio Skill. Call shell.open once with {"alias":"build","purpose":"Run the demo tests","reuse":false}. I will choose the workspace. Keep the same logical MCP session and poll relay.status with the returned requestId. After approval, verify ownership with shell.list_sessions, report the ID, alias and workspace, and wait before running commands.
+> Use the tmux-portfolio Skill. Call shell.open once with {"alias":"build","workspace":"/work/demo","purpose":"Run the demo tests","reuse":false}. Keep the same logical MCP session and poll relay.status with the returned requestId. After approval, verify ownership with shell.list_sessions, report the ID, alias and workspace, and wait before running commands.
 
 ![Approvals shows the purpose, selected workspace, creation parameters and time left](preview/open-en.png)
 
-Open **Approvals**. Check the tool, purpose, client, workspace and countdown. Client names are self-reported. If the request omitted the workspace, select your practice directory at the top. Otherwise check the path shown on the card. Reject an unexpected path and explain why.
+Open **Approvals**. Check the tool, purpose, client, workspace and countdown. Client names are self-reported. Verify the path on the card matches your practice directory. Reject an unexpected path and explain why.
 
-Click **Approve and create Bash** inside the request card. **New & connect** at the top creates a personal terminal. The `critical 100` rating on a creation request signals mandatory human approval. The default deadline is 120 seconds. Check the new agent card in **Terminals** against the agent's report.
+Click **Approve and create Bash** inside the request card. The `critical 100` rating on a creation request signals mandatory human approval. The default deadline is 120 seconds. Check the new agent card in **Terminals** against the agent's report.
 
 ### Review one command
 
-> Run only pwd in the approved build session to check the working directory. Report the exit code and output.
+> Run only pwd in the approved build session to check the working directory. Read the terminal and report the directory you see.
 
 ![The shell.exec request shows the exact command, purpose and destination session](preview/exec-en.png)
 
-In the default manual mode, check `sessionId`, `purpose` and the full `command`. If it contains just `pwd`, click **Approve once**. Expect exit code 0 and the absolute path of your practice directory. If the proposed command differs, enter a reason and click **Reject**. The agent should stop there.
+In the default manual mode, check `sessionId`, `purpose` and the full `command`. If it contains just `pwd`, click **Approve once**. Check that the agent reads the absolute path of your practice directory from the terminal. If the proposed command differs, enter a reason and click **Reject**. The agent should stop there.
 
 ```mermaid
 sequenceDiagram
     participant A as Agent
     participant S as tmux portfolio
     participant U as Local operator
-    A->>S: shell.open
+    A->>S: shell.open (purpose, workspace)
     S-->>A: pending + requestId
-    U->>S: Choose workspace and approve creation
+    U->>S: Verify the requested workspace and approve creation
     A->>S: relay.status for the creation request
     S-->>A: approved + sessionId
     A->>S: shell.exec pwd in that session
     U->>S: Review and approve the command
     A->>S: relay.status for the command request
-    S-->>A: completed + exitCode + output
+    S-->>A: approved
+    A->>S: shell.capture
+    S-->>A: terminal snapshot
 ```
 
 ### Take over or revoke access
@@ -147,7 +149,7 @@ sequenceDiagram
 | Goal | Control | What happens |
 | --- | --- | --- |
 | Follow progress | **Watch** | The agent keeps control. |
-| Answer an interactive prompt | **Connect** | Agent writes pause and old pending or queued actions are cancelled. Input resumes after the last writer detaches. A command already sent to Bash can continue. |
+| Answer an interactive prompt | **Connect** | Agent writes pause and pending actions are cancelled. Input resumes after the last writer detaches. A command already sent to Bash can continue. |
 | Revoke one grant | **Revoke** on that terminal | Jobs survive. Reassignment needs approval. |
 | Revoke every grant for a connection | **Agents → Disconnect** | That connection loses access to all its sessions. Jobs survive. |
 | Stop the job and end the terminal | **End session**, then confirm | The terminal and its jobs end. |
@@ -165,25 +167,26 @@ The following table covers the 24 tools. For live schemas and examples call `rel
 | `relay.help`, `relay.status`, `relay.history` | Read instructions, inspect admission or a request, and retrieve this connection's history. |
 | `relay.targets`, `relay.templates`, `relay.redaction` | Discover approved workspaces, active exemptions and available redaction labels. |
 | `shell.open`, `shell.list_sessions`, `shell.attach`, `shell.close` | Request a terminal, verify ownership, reconnect or end an owned session. |
-| `shell.exec`, `shell.send`, `shell.raw`, `shell.signal` | Run a tracked command, send input, switch raw mode or request a signal. |
+| `shell.exec`, `shell.send`, `shell.raw`, `shell.signal` | Submit a command, send input, switch raw mode or request a signal. |
 | `shell.capture`, `shell.recv` | Read a snapshot of up to 100 lines without moving the cursor, or consume complete lines. |
 | `fs.list`, `fs.stat`, `fs.get`, `fs.put`, `fs.mkdir`, `fs.rm` | Inspect and modify workspace files. |
 | `fs.upload`, `fs.download` | Transfer binary data in chunks after explicit approval. |
 
 ### Follow a request
 
-Use the values from the server. The example IDs below are placeholders.
+Every `shell.open` requires a purpose and a canonical absolute workspace path. By default, reuse only matches terminals on the same connection and in the requested workspace. A supplied alias must also match. Use `reuse:false` to request a new terminal. Replace the example path and IDs with your own values.
 
 | Tool | Arguments | Expected next step |
 | --- | --- | --- |
-| `shell.open` | `{"alias":"build","purpose":"Run the demo tests","reuse":false}` | Record the creation request ID. |
+| `shell.open` | `{"alias":"build","workspace":"/work/demo","purpose":"Run the demo tests","reuse":false}` | Record the creation request ID. |
 | `relay.status` | `{"requestId":"R-OPEN"}` | Wait for `approved`, then record the `sessionId`. |
-| `shell.exec` | `{"sessionId":"S-BUILD","purpose":"Check the working directory","command":"pwd","waitMs":3000}` | Check the immediate result or record the command request ID. |
-| `relay.status` | `{"requestId":"R-EXEC"}` | Inspect `status`, `exitCode`, `output` and `truncated`. |
+| `shell.exec` | `{"sessionId":"S-BUILD","purpose":"Check the working directory","command":"pwd"}` | Record the request ID if pending. |
+| `relay.status` | `{"requestId":"R-EXEC"}` | Poll only while pending. Stop on approval. |
+| `shell.capture` | `{"sessionId":"S-BUILD","lines":20}` | Read the directory and prompt on the screen. |
 
-- `pending` awaits review, `queued` awaits its turn and `running` indicates execution. Poll the same request every second or two. Use `cancel:true` with its ID to cancel a pending or queued request. Reuse the original client-supplied ID for an idempotent retry of the same submission.
-- A terminal tracks one `exec` at a time. Its Bash working directory and variables can persist. `timeout` accepts 1–600 seconds and defaults to 60. `waitMs` waits up to 60,000 milliseconds for a result. If `stillRunning` is true, keep checking the original request. A timeout can leave the command running.
-- At `completed`, check the exit code. For a denial, expiry, revocation, cancellation, takeover, policy change or failure, stop and check what happened before proposing another action.
+- Poll the original request every second or two while `pending`. Use `cancel:true` to cancel a pending request. The `approved` receipt confirms that tmux received the input.
+- Read the screen with `shell.capture` or consume new complete lines with `shell.recv`. The latter accepts `waitMs` up to 60,000 milliseconds. Use the output and prompt to judge progress. Check which program is accepting input before sending another command.
+- For a denial, expiry, revocation, cancellation, takeover, policy change or failure, stop and check what happened before proposing another action.
 - To resume an owned session, pass the ID or alias to `shell.attach`. After loss of the logical connection, revocation or service restart, request reassignment with `{"sessionId":"S-BUILD","recover":true,"purpose":"Continue the tests"}`. The operator must approve it. Personal sessions stay personal.
 - Normal `shell.send` buffers input until a newline. Raw mode uses `shell.raw` with `on:true` and a purpose. Use `on:false` to leave it. Raw input can interact with a program whose command boundaries are unclear. `SIGINT` interrupts, `EOF` ends input, and `SIGTERM` or `SIGHUP` end the session.
 
@@ -204,7 +207,7 @@ For uploads use `fs.upload` throughout. Include `size` and the original file's h
 1. Go to **Policies → Redaction → Add item**. Enter `db.demo.invalid` as the keyword, `DB_HOST` as the label, select **Literal** and leave the rule enabled. A blank rule workspace makes the rule global.
 2. Paste `host=db.demo.invalid backup=db.demo.invalid` into the preview field and click **Preview redaction**. A blank preview workspace uses the workspace at the top.
 3. Check for two replacements and the output `host=«DB_HOST» backup=«DB_HOST»`. For zero matches check the scope, case sensitivity, whole-word setting and enabled state.
-4. Click **Clear preview**. Check for active requests and transfers before choosing **Validate and save policy** and confirming. **Saving policy cancels pending requests, queued jobs and transfers.**
+4. Click **Clear preview**. Check for active requests and transfers before choosing **Validate and save policy** and confirming. **Saving policy cancels pending requests and transfers.**
 
 ![The local preview replaces both occurrences of the sample hostname with the DB_HOST label](preview/redaction-en.png)
 
@@ -230,16 +233,22 @@ tmux-portfolio configure policy.json
 tmux-portfolio simulate 'pwd' --workspace .
 ```
 
-## Local AI review
+## AI review
 
-![The expanded review form shows model URL, API format, test button, queue and status controls](preview/api-en.png)
+![AI review settings with model endpoint, API key, test action, per-agent settings and live queue](preview/api-en.png)
 
-1. Open **Settings → AI review API → Configure API**. Enter the full local HTTP endpoint with `127.0.0.1` and an explicit port. Set the model and choose `openai-chat`, `anthropic-messages` or `custom-json` to match your service.
-2. Expect a JSON decision such as `{"decision":"reject","reason":"Purpose is unclear"}`. Expand the review instructions to adjust context, timeout and retries.
-3. Check active work before enabling and saving. Saving AI settings also invalidates pending requests, queued jobs and transfers. Click **Test saved API**, then **Refresh status** for the result.
-4. If failures pause the queue, correct the URL, model or response format, test again and choose **Resume queue**. CLI equivalents include `tmux-portfolio ai status`, `tmux-portfolio ai test` and `tmux-portfolio ai reset`.
+1. Open **Settings → AI review API → Configure API**. Enter the full endpoint and model. Choose `openai-chat`, `anthropic-messages` or `custom-json`. Use HTTPS for remote services. Local HTTP supports `127.0.0.1`, `localhost` and `[::1]`. Enter the final URL because the client does not follow redirects.
+2. Enter a **Model API key** if needed. OpenAI and custom requests use Bearer authentication. Anthropic uses `x-api-key`. A blank model field uses `AI_REVIEW_MODEL` from the service environment. Keep credentials out of URLs, model names and instructions. Agents still need your approval to create a terminal.
+3. Expand **Review instructions, timeout and retries**. For example, ask the model to approve only read-only checks relevant to the task. Set history to 0 to omit previous commands. Choose **Test current settings** before saving or enabling. The test sends a sample command without executing it. The result updates automatically with HTTP status, elapsed time and decision. If the endpoint responds without a usable decision, check the format and ask for JSON such as `{"decision":"reject","reason":"Purpose is unclear"}`.
+4. Select **Enabled**, then **Save AI settings** and confirm. Current AI reviews return to manual review. New requests use the saved settings. Under **Per-agent review**, disable AI for a connection or replace the global instructions. Leave instructions blank to inherit them. Overrides expire on disconnect. A new connection with the same name inherits the global settings.
+5. Expand **Live review queue** to see commands, purpose, risk and attempts. Manual decisions take priority. Late results cannot authorize expired requests or revoked sessions. Open **AI review history** and filter by terminal, risk level or a value such as `approve`, `reject` or `ai_error`. Expand an event for details.
+6. Timeouts, connection failures and invalid decisions trigger retries. Repeated failures pause AI review for the affected connection. Check the error, test the endpoint and use **Circuit status** to reset one or all connections. Requests already returned to manual review still require your decision.
 
-The optional reviewer receives filtered command details, purpose, risk and selected history for eligible non-critical commands or ordinary input. Unresolved cases fall back to manual review. Session creation, reassignment and chunked transfers require a person.
+**Data sent to the model**. Review starts disabled. Eligible requests are pending, non-critical `shell.exec` commands and ordinary `shell.send` input. The endpoint receives your instructions, filtered command, purpose, risk and the selected command history for that connection and terminal. History excludes terminal output. Verify redaction rules before choosing a trusted remote provider. Session creation, reassignment and chunked transfers require a person.
+
+**Keys and migration**. Saved credentials use AES-256-GCM. The JSON file holds `modelApiKeyEncrypted` and the private data directory holds `ai-review.key`. Enter a new key or select **Clear saved key** when changing endpoints. When no key is saved, the service can use `AI_REVIEW_API_KEY` for the endpoint configured at startup. Clear the saved key before moving your settings to another device and re-enter it there. If a missing decryption file prevents startup, remove the `modelApiKeyEncrypted` field with the service stopped, then restart and enter the key again. Existing `tmux-profolio.json` files remain active when the new filename is absent in the same directory.
+
+Use `tmux-portfolio ai status` to inspect the queue, `tmux-portfolio ai test` to test the saved endpoint and `tmux-portfolio ai reset` to reset all circuits.
 
 ## History
 
@@ -276,7 +285,8 @@ Session registration, policy snapshots and history live in `$XDG_DATA_HOME/tmuxs
 | Request expires or appears twice | Poll the original request ID on the same logical connection. Confirm the task is still needed before requesting it again. |
 | `SESSION_EXCLUSIVE` | Wait for the last writable client to detach. Use **Watch** for observation. |
 | `NOT_OWNED` or `REVOKED` | Check the session owner. Request recovery of an agent session with `shell.attach` and `recover:true`. |
-| `TIMEOUT` | Inspect `stillRunning`, the request status and recent output before repeating any work. |
+| No output after approval | Use `shell.capture` to check for prompts without a newline. If input is needed, respond with `shell.send`. Avoid resubmitting the command. |
+| `INVALID_WORKSPACE` or missing `workspace` | Supply the actual absolute project directory in `shell.open`. Avoid `target`, `~` and relative paths. Reinstall older Skills from Settings and reload the agent. |
 | `INVALID_PATH` | Use a relative path within the approved workspace and check permissions, symlinks and mounts. |
 | Missing Chinese glyphs or directory picker | Install `fonts-noto-cjk` or `zenity` and reopen the window. You can also enter an absolute path manually. |
 
