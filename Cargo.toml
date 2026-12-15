@@ -1,6 +1,7 @@
 [package]
 name = "tmux-portfolio"
 version = "0.3.0"
+authors = ["wendeL"]
 edition = "2021"
 license = "MIT"
 publish = false

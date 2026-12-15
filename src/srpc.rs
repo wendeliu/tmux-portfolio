@@ -1,6 +1,7 @@
-//! Desktop-only SSH handoff. Never register this with Core, Admin or MCP.
+//! Terminal data and approvals stay in the desktop. HTTP only discovers the local inbox.
 //! The only data path is the anonymous pipe-pane socket between tmux and
 //! the one program the operator started. The controller never reads payloads.
+pub mod incoming;
 use anyhow::{ensure, Context, Result};
 use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, OFlags, SealFlags};
 use sha2::{Digest, Sha256};
@@ -39,6 +40,10 @@ impl Program {
             .read(true)
             .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
             .open(path)?;
+        Self::snapshot(file)
+    }
+
+    fn snapshot(file: File) -> Result<Self> {
         let m = file.metadata()?;
         ensure!(
             m.is_file()
@@ -128,6 +133,8 @@ impl Terminal {
                 cmd.env(name, value);
             }
         }
+        #[cfg(test)]
+        cmd.env("QT_QPA_PLATFORM", "offscreen");
         cmd.current_dir(std::env::var_os("HOME").context("missing HOME")?);
         // Retain one control client for lifecycle only. No other sessions
         // share this server. Losing the GUI also terminates the login.
@@ -208,6 +215,26 @@ impl Terminal {
         self.command("display-message -p '#{server_sessions}:#{session_windows}:#{window_panes}:#{pane_id}:#{session_attached}:#{pane_pipe}'").await
     }
 
+    // Unit tests use an attached control client instead of a human GNOME window.
+    #[cfg(test)]
+    async fn login(&self) -> Result<()> {
+        let mut login = Command::new(managed_tmux_program())
+            .arg("-S")
+            .arg(self.dir.path().join("tmux"))
+            .args(["-C", "attach", "-t", "srpc"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let input = login.stdin.take();
+        tokio::spawn(async move {
+            let _hold = input;
+            let _ = login.wait().await;
+        });
+        Ok(())
+    }
+
+    #[cfg(not(test))]
     async fn login(&self) -> Result<()> {
         let path = self.dir.path().join("tmux");
         let (launcher, _) = crate::terminal_window(
@@ -251,6 +278,30 @@ impl Terminal {
         .await?;
         Ok(())
     }
+    async fn open_login(&mut self) -> Result<()> {
+        timeout(Duration::from_secs(10), async {
+            self.login().await?;
+            while self.state().await? != ATTACHED {
+                sleep(Duration::from_millis(50)).await;
+            }
+            self.seal_login()
+        })
+        .await?
+    }
+
+    async fn finish_login(&mut self) -> Result<()> {
+        ensure!(self.state().await? == ATTACHED, "login terminal changed");
+        // The original no-output control client is the command's current client.
+        self.command("detach-client -a").await?;
+        timeout(Duration::from_secs(3), async {
+            while self.state().await? != IDLE {
+                sleep(Duration::from_millis(30)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?
+    }
+
     async fn run(
         &mut self,
         program: &Program,
@@ -260,14 +311,7 @@ impl Terminal {
         let update = |stage| {
             status.send_replace((stage, program.digest.clone()));
         };
-        timeout(Duration::from_secs(10), async {
-            self.login().await?;
-            while self.state().await? != ATTACHED {
-                sleep(Duration::from_millis(50)).await;
-            }
-            self.seal_login()
-        })
-        .await??;
+        self.open_login().await?;
         update(Stage::Login);
         while self.state().await? == ATTACHED {
             sleep(Duration::from_millis(300)).await;
@@ -277,7 +321,7 @@ impl Terminal {
         grant.await?;
         self.handoff(program).await?;
         update(Stage::Running);
-        while self.state().await? == PIPED {
+        while self.state().await.is_ok_and(|s| s == PIPED) {
             sleep(Duration::from_millis(500)).await;
         }
         Ok(())
@@ -453,7 +497,8 @@ mod tests {
         .await??;
         term.seal_login()?;
         assert!(term.handoff(&p).await.is_err());
-        other.kill().await?;
+        term.finish_login().await?;
+        timeout(Duration::from_secs(3), other.wait()).await??;
         term.command(
             "send-keys -t %0 'stty raw -echo && read x && echo SRPC-READY && exec /bin/cat' Enter",
         )

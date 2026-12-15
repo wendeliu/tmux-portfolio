@@ -39,7 +39,21 @@ pub fn router(core: Shared, port: u16) -> Router {
         Default::default(),
         config,
     );
-    Router::new().nest_service("/api/mcp", service)
+    let router = Router::new().nest_service("/api/mcp", service);
+    // Discovery only. No terminal access or approval is available over HTTP.
+    #[cfg(target_os = "linux")]
+    let router = router.route(
+        "/api/mcp/srpc",
+        axum::routing::get(move || async move {
+            use std::os::unix::fs::FileTypeExt;
+            let socket = crate::srpc::incoming::endpoint(port).ok().filter(|p| {
+                p.symlink_metadata()
+                    .is_ok_and(|m| m.file_type().is_socket())
+            });
+            axum::Json(json!({"version": 1, "socket": socket}))
+        }),
+    );
+    router
 }
 
 const TOOLS:&[(&str,&str,&str)]=&[

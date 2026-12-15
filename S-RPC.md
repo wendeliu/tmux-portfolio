@@ -1,6 +1,6 @@
 # S-RPC 本地接入指南 · Local integration guide
 
-[协议规范](S-RPC-v1.md) · [多路接口契约](S-RPC-v1.md#api) · [S-RPC/1 draft](S-RPC-v1.md#english)
+[协议规范](S-RPC-v1.md) · [多路接口契约](S-RPC-v1.md#api) · [S-RPC/1 draft](S-RPC-v1.md#english) · [引用协议 / Attribution](S-RPC-v1.md#attribution)
 
 [中文](#中文) · [English](#english) · [Rust send / recv](examples/srpc/mod.rs) · [回环测试程序 / Echo client](examples/srpc_echo.rs)
 
@@ -8,14 +8,24 @@
 
 本指南说明 tmux portfolio 在 Linux 上提供的本地终端交接接口。当前实现提供独占字节流，支持一次授权内持续收发。[S-RPC/1 线协议](S-RPC-v1.md)仍为草案，本文的 Rust 模块只封装底层 I/O。
 
-### 授权与断开
+### 从 TraceQt 申请终端
+
+1. 启动新版 Portfolio 本机服务和桌面。在 TraceQt 选择「SSH → tmux portfolio · S-RPC」，输入本机 MCP 地址，例如 http://127.0.0.1:17300/api/mcp，点击「申请 S-RPC 终端」。
+2. 在 Portfolio 弹出的审批窗口核对程序。可拒绝、仅本次允许或允许并加入信任。信任绑定实际程序路径和 SHA-256，匹配时后续直接创建专用登录终端。程序更新或移动后需重新审批。可在「设置 → S-RPC · 应用申请」移除信任或结束指定登录。
+3. 在新终端内手动 SSH 到目标机，可多跳。停在空闲 Shell 提示符，回到 TraceQt 点击「已连接」。Portfolio 自动分离登录窗口，启动审批时核验的只读快照。无需手动分离。取消申请、关闭登录终端或结束登录都不会复用其他终端。
+
+**本机接口** 使用 GET /api/mcp/srpc 发现桌面专用 Unix 套接字，响应包含 version 1 和 socket 路径。桌面未运行时 socket 可为空。HTTP 不提供审批和终端读写。申请进程通过该套接字发送一行 SRPC/1 OPEN。Portfolio 依据内核提供的对端 UID、PID 从 /proc 读取程序并生成密封快照。程序路径与摘要均不由申请方提交。
+
+每次申请使用一个连接，消息按 ASCII 行传输，以 LF 结尾。等待审批时返回 PENDING，允许后返回 OPENING，确认登录窗口已经独占后返回 LOGIN。用户完成登录并确认后客户端发送 CONNECTED，交接完成返回 RUNNING，申请连接可关闭。拒绝或审批超时返回 DENIED，其他错误返回 FAILED 或断开。交接前关闭申请连接会取消申请。该连接始终不包含终端内容。受信任程序仍需每次由用户完成登录和交接。
+
+### 从 Portfolio 手动选择程序
 
 1. 在「设置 → S-RPC · 受信任程序」选择已适配的 Linux ELF 文件，点击「打开登录终端」。文件需由当前用户或 root 所有，有执行权限，无 setuid/setgid，组和其他用户不可写，最大 256 MiB。使用真实文件的绝对路径。解释器脚本和符号链接无法直接接入。
 2. 在新窗口手动登录目标机，可以经过多层 SSH。登录窗口连接后，程序移除该 tmux 实例的文件系统入口。保持原始窗格，按客户端约定停在空闲提示符或启动配套服务，再按 Ctrl+b、d 分离。登录阶段不会将口令回显交给客户端。
 3. 对照发布方独立提供的 SHA-256 或自己构建时记录的指纹。确认程序及其依赖可信，勾选核对项，点击「仅授权这一次」。桌面执行核对过的只读内存快照。授权随本次会话结束，文件名、进程名和协议标记均不能自动获得信任。
 4. 传输期间，程序可以在登录用户的权限范围内直接读写终端。**不逐条审批、不脱密、不向 AI 发送、不进入 Portfolio 的数据库或录制。** 客户端退出、点击「断开并结束登录」或关闭管理窗口都会结束专用会话。远端系统、SSH 和应用自身的日志策略独立生效。
 
-只有桌面操作可以发起授权。没有可供 Agent 调用的 MCP 工具、管理命令、网络监听端口或可复用令牌。个人终端和 Agent 终端无法转成交接对象。客户端不得将描述符传给不受信任的子进程，也不得转发给助手、插件或通用自动化接口。若 Agent 能在同一系统账号下任意运行本地程序或控制桌面，请用独立系统账号或沙箱隔离。应用接口隔离无法替代操作系统的权限边界。
+审批及信任管理仅在 Portfolio 桌面操作。没有可供 Agent 接管 S-RPC 的 MCP 工具、管理命令或可复用令牌。个人终端和 Agent 终端无法转成交接对象。客户端不得将描述符传给不受信任的子进程，也不得转发给助手、插件或通用自动化接口。若 Agent 能在同一系统账号下任意运行本地程序或控制桌面，请用独立系统账号或沙箱隔离。应用接口隔离无法替代操作系统的权限边界。
 
 ### 原生客户端接口
 
@@ -59,12 +69,16 @@ cargo test --locked --test service trusted_transport_is_not_an_agent_capability 
 
 This guide covers the local Linux handoff in tmux portfolio. One authorized native client receives exclusive access to an SSH terminal stream. The [S-RPC/1 wire protocol](S-RPC-v1.md#english) remains a draft. The Rust module implements local byte I/O only.
 
+**Request from TraceQt.** Enter the local MCP URL in the S-RPC SSH dialog and request a terminal. Portfolio offers Deny, Allow once, or Allow and trust. Trust matches the verified executable path and SHA-256 and can be removed in Settings. Log in manually, then click Connected in TraceQt to detach and hand over the dedicated terminal. GET /api/mcp/srpc discovers a private Unix control socket. The desktop verifies the requesting process through kernel peer credentials. Neither HTTP nor the control socket carries terminal bytes.
+
+**Manual fallback**
+
 1. In **Settings → S-RPC · Trusted program**, select a dedicated native ELF client and open the login terminal. Choose an absolute path to a regular executable up to 256 MiB owned by you or root. Symlinks, setuid/setgid programs and files writable by group or others are rejected.
 2. Log in through GNOME Terminal. The desktop removes the private tmux socket path once the terminal connects. Stay in the original pane, prepare the remote prompt or service according to your client, then press Ctrl+b followed by d.
 3. Compare the displayed SHA-256 with a digest from the publisher or your own build. Check the confirmation and select **Authorize once**. The desktop runs a sealed in-memory copy of the verified bytes. Review the program’s dependencies as well. A name or protocol marker conveys no trust.
 4. The program has the full authority of the SSH login. **Portfolio applies no per-message review, redaction, AI processing or recording to this stream.** Client exit, **End login**, or closing the management window ends the dedicated session. Remote systems and client software can still maintain their own logs.
 
-Only the desktop initiates handoff. There is no MCP or admin method, listening port, reusable token or upgrade from an existing agent or personal session. Never expose the stream to agents, plugins, automation APIs or untrusted child processes. Use separate OS accounts or sandboxing for agents capable of running arbitrary local code or driving the desktop under the same user.
+The desktop owns approval and trust. No MCP tool or admin method can take over the stream. Existing agent and personal sessions cannot be upgraded. Never expose the stream to agents, plugins, automation APIs or untrusted child processes. Use separate OS accounts or sandboxing for agents capable of running arbitrary local code or driving the desktop under the same user.
 
 **Client contract.** Accept the single argument `--tmux-portfolio-srpc-v1` and retain that literal in the native image. It identifies the local launch interface. Use embedded assets or protected absolute paths because the snapshot has no installation path. Standard input receives new bytes and standard output feeds the pane. Keep logs off stdout.
 

@@ -24,6 +24,7 @@ fn main() -> Result<()> {
         "Linux x86_64 required"
     );
     let version = env!("CARGO_PKG_VERSION");
+    let maintainer = env!("CARGO_PKG_AUTHORS");
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     std::env::set_current_dir(root)?;
     run(Command::new(env!("CARGO")).args([
@@ -167,7 +168,7 @@ fn main() -> Result<()> {
             "Package: tmux-portfolio
 Version: {version}
 Architecture: amd64
-Maintainer: tmux portfolio local build <local@localhost>
+Maintainer: {maintainer} <wendeliu@users.noreply.github.com>
 Section: utils
 Priority: optional
 Depends: libc6 (>= 2.39), libgcc-s1, bash, tmux (>= 3.4)

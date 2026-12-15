@@ -46,7 +46,7 @@ pub(crate) fn data() -> Result<PathBuf> {
     private(&dir)?;
     Ok(dir)
 }
-fn socket() -> Result<PathBuf> {
+pub(crate) fn socket() -> Result<PathBuf> {
     let dir = if let Some(run) = env::var_os("XDG_RUNTIME_DIR") {
         PathBuf::from(run).join("tmuxserver")
     } else {

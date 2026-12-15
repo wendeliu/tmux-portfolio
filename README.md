@@ -43,6 +43,10 @@ Bash 使用当前系统账号的权限。审批时请检查命令实际访问的
 
 **S-RPC（SSH Remote Procedure Call）** 让受信任的本机程序通过一次人工建立的 SSH 登录持续收发数据。Linux 桌面版已支持将独立的 tmux 窗格交给一个程序独占使用，Rust 客户端可通过 `send` 和 `recv` 读写字节流。
 
+在 TraceQt 填入本机 MCP 地址，点击「申请 S-RPC 终端」。在 Portfolio 选择「仅本次允许」或「允许并加入信任」。手动 SSH 登录后回到 TraceQt 点击「已连接」，Portfolio 自动分离终端并交接。信任仅对路径和指纹一致的程序生效，可在设置中移除。
+
+也可以沿用手动方式。
+
 1. 在「设置 → S-RPC · 受信任程序」选择客户端，打开登录终端。
 2. 手动登录目标主机，按 `Ctrl+b` 再按 `d` 分离。核对客户端的 SHA-256 后，点击「仅授权这一次」。
 3. 客户端退出、关闭管理窗口或点击「断开并结束登录」都会结束这次专用会话。
@@ -131,6 +135,10 @@ Bash runs with your operating system account’s permissions. When reviewing a c
 ### S-RPC and SSH terminal reuse
 
 **S-RPC (SSH Remote Procedure Call)** lets a trusted local program exchange data over an SSH session you establish manually. The Linux desktop can hand a dedicated tmux pane to one program for exclusive use. Rust clients can read and write the byte stream with `recv` and `send`.
+
+In TraceQt, enter the local MCP URL and request an S-RPC terminal. Select Allow once or Allow and trust in Portfolio. After manual SSH login, click Connected in TraceQt to hand over the terminal. Trust is scoped to the program path and digest and can be revoked in Settings.
+
+The manual workflow remains available.
 
 1. In **Settings → S-RPC · Trusted program**, select the client and open the login terminal.
 2. Log in to the target host, then press `Ctrl+b` followed by `d` to detach. Verify the client's SHA-256 digest and select **Authorize once**.
@@ -231,6 +239,25 @@ cargo run --locked --example package
 | [egui / eframe](https://github.com/emilk/egui) | 构建原生桌面管理界面 | Powers the native desktop interface. |
 
 ## Attribution
+
+**项目作者 · Author**　wendeL
+
+### 引用本项目 · Citing tmux portfolio
+
+如果你在研究中使用了 tmux portfolio，请在论文或技术报告中使用以下 BibTeX 条目引用本项目。
+
+If you use tmux portfolio in your research, please cite it in your paper or technical report using the following BibTeX entry.
+
+```bibtex
+@misc{tmux-portfolio,
+  author = {wendeL},
+  title  = {{tmux portfolio}: Local tmux session manager and {MCP} server},
+  year   = {2026},
+  note   = {https://github.com/wendeliu/tmux-portfolio}
+}
+```
+
+### 第三方致谢 · Third-party credits
 
 本项目基于 Bruno Meilick 和贡献者开发的 **tmux-mcp-rs 0.6.0** 构建终端内核。仓库收录了[适配后的 Rust 库及改动说明](vendor/tmux-mcp/README.md)，并保留[原始版权声明和 MIT 许可证](vendor/tmux-mcp/LICENSE)。发行包的文档目录中还包含第三方依赖清单 `THIRD-PARTY.txt` 和许可文件目录 `licenses/`。
 

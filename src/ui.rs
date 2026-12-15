@@ -81,13 +81,13 @@ pub fn run() -> Result<()> {
                 tx,
                 rx,
                 last: None,
-                state,
                 message: String::new(),
                 page: 0,
                 console: Default::default(),
                 installer: Default::default(),
                 #[cfg(target_os = "linux")]
-                srpc: Default::default(),
+                srpc: srpc::Panel::new(text(&state["url"])),
+                state,
                 confirm: None,
             }))
         }),
@@ -489,6 +489,8 @@ impl eframe::App for App {
             }
             self.last = Some(Instant::now());
         }
+        #[cfg(target_os = "linux")]
+        self.srpc.poll(ctx, lang);
         let state = self.state.clone();
         let narrow = ctx.screen_rect().width() < 900.;
         self.sidebar(ctx, &state, narrow);

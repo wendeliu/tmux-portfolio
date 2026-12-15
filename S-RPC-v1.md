@@ -8,7 +8,7 @@
 | 文档状态 | 规范草案 1，2026-12-15 |
 | 规范语言 | 中文。英文摘要和附录 A 为资料性内容 |
 
-[帧格式](#wire) · [连接管理](#link) · [通道管理](#channel) · [流量控制](#flow) · [抽象接口](#api) · [测试向量](#example) · [English](#english)
+[帧格式](#wire) · [连接管理](#link) · [通道管理](#channel) · [流量控制](#flow) · [抽象接口](#api) · [测试向量](#example) · [English](#english) · [Attribution](#attribution)
 
 ## 1. 范围与术语
 
@@ -341,3 +341,20 @@ S S1:0123456789abcdef0123456789abcdef:0:BYE:0:-
 S-RPC/1 multiplexes independent, ordered, full-duplex channels over a single authorized SSH terminal stream. The client and server negotiate channel count, per-direction receive windows and maximum frame payload once. Channel zero carries connection control. The connection ID and a monotonically allocated channel number identify each channel. Closing the last channel leaves the connection available for reuse until its idle deadline.
 
 Data offsets and cumulative acknowledgements count decoded bytes. Input half-close preserves output delivery. An acknowledgement confirms consumption of bytes and carries no application commit guarantee. A failed transport invalidates all handles and prohibits automatic replay of non-idempotent requests. The Chinese clauses define conformance. Appendix A provides a complete wire test vector.
+
+## Attribution
+
+**协议作者 · Author**　wendeL
+
+如需在论文或技术报告中引用 S-RPC/1 协议规范草案 1，请使用以下 BibTeX 条目。
+
+Please use the following BibTeX entry to cite Draft 1 of the S-RPC/1 specification in a paper or technical report.
+
+```bibtex
+@misc{srpc-v1-draft1,
+  author = {wendeL},
+  title  = {{S-RPC/1}: {SSH} Remote Procedure Call Protocol Specification, Draft 1},
+  year   = {2026},
+  note   = {https://github.com/wendeliu/tmux-portfolio/blob/main/S-RPC-v1.md}
+}
+```

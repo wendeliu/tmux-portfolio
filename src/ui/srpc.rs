@@ -1,9 +1,13 @@
-use super::{chrome, App};
+use super::{chrome, App, Language};
+use crate::srpc::incoming::{Inbox, Phase, Request};
 use crate::srpc::{Connection, Stage};
 use eframe::egui::{self, RichText};
 
 #[derive(Default)]
 pub(super) struct Panel {
+    inbox: Option<Inbox>,
+    requests: Vec<Request>,
+    error: String,
     path: String,
     session: Option<Connection>,
     verified: bool,
@@ -14,6 +18,7 @@ impl App {
         let lang = self.lang;
         let colors = self.theme.colors();
         let panel = &mut self.srpc;
+        panel.manage(ui, lang);
         chrome::card(colors).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(lang.pick("S-RPC · 受信任程序", "S-RPC · Trusted program")).size(18.).strong());
@@ -61,5 +66,105 @@ impl App {
             });
             if close { panel.session = None; }
         });
+    }
+}
+
+impl Panel {
+    pub(super) fn new(url: &str) -> Self {
+        let mut panel = Self::default();
+        let port = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.port_or_known_default());
+        if let Some(port) = port {
+            match Inbox::listen(port) {
+                Ok(inbox) => panel.inbox = Some(inbox),
+                Err(err) => panel.error = err.to_string(),
+            }
+        }
+        panel
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context, lang: Language) {
+        let Some(inbox) = &mut self.inbox else { return };
+        self.requests.retain(|r| r.phase.has_changed().is_ok());
+        while let Some(request) = inbox.next_request() {
+            if request.pending() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
+            self.requests.push(request);
+        }
+        let Some(r) = self.requests.iter_mut().find(|r| r.pending()) else {
+            return;
+        };
+        egui::Window::new(lang.pick("S-RPC · 申请登录终端", "S-RPC · Login request"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(490.)
+            .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
+            .show(ctx, |ui| {
+                ui.label(lang.pick("以下程序申请专用登录终端。登录后在该程序点击「已连接」才会交接终端。", "This application requests a dedicated login. Click Connected in the application after login to hand over the terminal."));
+                ui.monospace(r.path.display().to_string());
+                ui.monospace(format!("SHA-256  {}", r.digest));
+                ui.label(lang.pick("加入信任后，同一路径和指纹的程序可免审批创建新终端。可在设置中移除信任。", "Trust skips approval for future terminals with this exact path and digest. Revoke in Settings."));
+                if !self.error.is_empty() { ui.label(&self.error); }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(lang.pick("拒绝","Deny")).clicked() {
+                        r.decide(false);
+                    }
+                    if ui.button(lang.pick("仅本次允许","Allow once")).clicked() {
+                        r.decide(true);
+                    }
+                    if ui.button(lang.pick("允许并加入信任","Allow and trust")).clicked() {
+                        if let Err(e) = inbox.remember(r) {
+                            self.error = e.to_string();
+                        }
+                    }
+                });
+            });
+    }
+
+    fn manage(&mut self, ui: &mut egui::Ui, lang: Language) {
+        if !self.error.is_empty() {
+            ui.label(format!("S-RPC · {}", self.error));
+        }
+        let Some(inbox) = &mut self.inbox else { return };
+        ui.heading(lang.pick("S-RPC · 应用申请", "S-RPC · Application requests"));
+        if self.requests.is_empty() && inbox.trust.paths().next().is_none() {
+            ui.label(lang.pick(
+                "可在 TraceQt 输入本机 MCP 地址，申请专用登录终端。",
+                "Enter this local MCP URL in TraceQt to request a dedicated login.",
+            ));
+        }
+        for path in inbox.trust.paths().cloned().collect::<Vec<_>>() {
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(path.display().to_string());
+                if ui.button(lang.pick("移除信任", "Remove trust")).clicked() {
+                    if let Err(e) = inbox.forget(&path) {
+                        self.error = e.to_string();
+                    }
+                }
+            });
+        }
+        self.requests.retain_mut(|r| {
+            let stage = *r.phase.borrow();
+            let mut keep = true;
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(r.path.display().to_string());
+                ui.label(match stage {
+                    Phase::Pending => lang.pick("等待审批", "Pending"),
+                    Phase::Opening => lang.pick("正在打开终端", "Opening"),
+                    Phase::Login => lang.pick("等待手动登录", "Manual login"),
+                    Phase::Running => lang.pick("已交接", "Running"),
+                    _ => lang.pick("已结束", "Ended"),
+                });
+                if ui.button(lang.pick("结束登录", "End login")).clicked() {
+                    keep = false;
+                }
+            });
+            keep
+        });
+        ui.separator();
     }
 }
