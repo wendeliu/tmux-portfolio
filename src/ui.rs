@@ -28,8 +28,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub fn run(state: Value, notice: Option<crate::service::Notice>) -> Result<()> {
-    let root = directory(&std::env::current_dir()?)?;
+pub fn run(
+    root: String,
+    state: Value,
+    notice: Option<crate::service::Notice>,
+) -> eframe::Result<()> {
     let appearance: Appearance =
         serde_json::from_value(state["appearance"].clone()).unwrap_or_default();
     let options = eframe::NativeOptions {
@@ -90,7 +93,6 @@ pub fn run(state: Value, notice: Option<crate::service::Notice>) -> Result<()> {
             }))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))
 }
 struct App {
     theme: Theme,

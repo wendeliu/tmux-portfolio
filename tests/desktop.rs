@@ -64,7 +64,20 @@ fn native_window() {
         .read_line(&mut url)
         .unwrap();
     assert!(url.starts_with("http://"));
-    let mut gui = Process(cmd(bin).arg("desktop").spawn().unwrap());
+    let admin = |v: Value| {
+        use std::io::Write;
+        let mut sock =
+            std::os::unix::net::UnixStream::connect(dir.path().join("tmuxserver/admin.sock"))
+                .unwrap();
+        sock.write_all(v.to_string().as_bytes()).unwrap();
+        sock.shutdown(std::net::Shutdown::Write).unwrap();
+        serde_json::from_reader::<_, Value>(sock).unwrap()["result"].clone()
+    };
+    let state = admin(json!({"action":"status"}));
+    let mut desktop = cmd(bin);
+    // Make winit prefer an unavailable Wayland display over the working X11 display.
+    desktop.env("WAYLAND_DISPLAY", "unavailable-wayland");
+    let mut gui = Process(desktop.arg("desktop").spawn().unwrap());
     let mut visible = false;
     for _ in 0..60 {
         let windows = cmd("/usr/bin/xwininfo")
@@ -78,15 +91,10 @@ fn native_window() {
         sleep(Duration::from_millis(100))
     }
     assert!(visible);
-    let admin = |v: Value| {
-        use std::io::Write;
-        let mut sock =
-            std::os::unix::net::UnixStream::connect(dir.path().join("tmuxserver/admin.sock"))
-                .unwrap();
-        sock.write_all(v.to_string().as_bytes()).unwrap();
-        sock.shutdown(std::net::Shutdown::Write).unwrap();
-        serde_json::from_reader::<_, Value>(sock).unwrap()["result"].clone()
-    };
+    assert_eq!(
+        admin(json!({"action":"status"}))["serviceId"],
+        state["serviceId"]
+    );
     let session = admin(json!({"action":"create","workspace":dir.path(),"alias":"desktop"}));
     let id = session["sessionId"].as_str().unwrap();
     let status = cmd("/usr/bin/dbus-run-session")

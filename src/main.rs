@@ -304,12 +304,40 @@ fn connect(id: &str, window: bool, readonly: bool) -> Result<()> {
 }
 fn desktop() -> Result<()> {
     #[cfg(target_os = "linux")]
-    ensure!(
-        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some(),
-        "no desktop session, run tmux-portfolio serve"
-    );
+    let (wayland, x11) = {
+        let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        let wayland = set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET");
+        let x11 = set("DISPLAY");
+        ensure!(
+            wayland || x11,
+            "no desktop session, run tmux-portfolio serve"
+        );
+        (wayland, x11)
+    };
+
     let (state, notice) = service::startup()?;
-    ui::run(state, notice)
+    let root = directory(&std::env::current_dir()?)?;
+    let result = ui::run(root, state, notice);
+    #[cfg(target_os = "linux")]
+    if let Err(error) = &result {
+        if wayland && matches!(error, eframe::Error::WinitEventLoop(_)) {
+            ensure!(
+                x11,
+                "{error}. Reopen tmux portfolio in a working Wayland or X11 session."
+            );
+            // winit cannot create a second event loop in this process. The
+            // replacement uses X11 and will reconnect to the existing service.
+            use std::os::unix::process::CommandExt;
+            eprintln!("Wayland event loop failed ({error}). Reopening tmux portfolio on X11.");
+            return Err(Command::new(std::env::current_exe()?)
+                .arg("desktop")
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("WAYLAND_SOCKET")
+                .exec())
+            .context("could not restart the desktop on X11");
+        }
+    }
+    result.map_err(|error| anyhow::anyhow!("{error}"))
 }
 fn main() -> Result<()> {
     let action = match Args::parse().command.unwrap_or(Action::Desktop) {
