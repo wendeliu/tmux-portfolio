@@ -1,5 +1,7 @@
 //! S-RPC v1 client for a dedicated native program launched by tmux portfolio.
 //! One writer and one reader may run concurrently. Any error ends the stream.
+pub mod framed;
+
 use std::{
     io::{self, Read, Write},
     os::{fd::AsFd, unix::net::UnixStream},
@@ -20,6 +22,17 @@ pub fn open(timeout: Duration) -> io::Result<(Sender, Receiver)> {
     reader.set_read_timeout(Some(timeout))?;
     writer.set_write_timeout(Some(timeout))?;
     Ok((Sender(writer), Receiver(reader)))
+}
+
+/// Negotiate binary frames with a waiting remote program.
+pub fn open_framed(
+    timeout: Duration,
+) -> io::Result<(
+    framed::FrameSender<UnixStream>,
+    framed::FrameReceiver<UnixStream>,
+)> {
+    let (Sender(writer), Receiver(reader)) = open(timeout)?;
+    framed::connect(reader, writer)
 }
 
 impl Sender {

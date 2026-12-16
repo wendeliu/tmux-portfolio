@@ -41,7 +41,7 @@ Bash 使用当前系统账号的权限。审批时请检查命令实际访问的
 
 ### S-RPC 协议与 SSH 终端复用
 
-**S-RPC（SSH Remote Procedure Call）** 让受信任的本机程序通过一次人工建立的 SSH 登录持续收发数据。Linux 桌面版已支持将独立的 tmux 窗格交给一个程序独占使用，Rust 客户端可通过 `send` 和 `recv` 读写字节流。
+**S-RPC（SSH Remote Procedure Call）** 让受信任的本机程序通过一次人工建立的 SSH 登录持续收发数据。Linux 桌面版支持将独立的 tmux 窗格交给一个程序独占使用。Rust 客户端可通过 `send` 和 `recv` 读写字节流，也可以用 `open_framed` 与远端程序启用二进制帧模式。每帧最多传输 64 KiB。
 
 在 TraceQt 填入本机 MCP 地址，点击「申请 S-RPC 终端」。在 Portfolio 选择「仅本次允许」或「允许并加入信任」。手动 SSH 登录后回到 TraceQt 点击「已连接」，Portfolio 自动分离终端并交接。信任仅对路径和指纹一致的程序生效，可在设置中移除。
 
@@ -136,7 +136,7 @@ Bash runs with your operating system account’s permissions. When reviewing a c
 
 ### S-RPC and SSH terminal reuse
 
-**S-RPC (SSH Remote Procedure Call)** lets a trusted local program exchange data over an SSH session you establish manually. The Linux desktop can hand a dedicated tmux pane to one program for exclusive use. Rust clients can read and write the byte stream with `recv` and `send`.
+**S-RPC (SSH Remote Procedure Call)** lets a trusted local program exchange data over an SSH session you establish manually. The Linux desktop can hand a dedicated tmux pane to one program for exclusive use. Rust clients can use `send` and `recv` for raw byte I/O or enable binary framing with a remote peer through `open_framed`. Each frame can carry up to 64 KiB.
 
 In TraceQt, enter the local MCP URL and request an S-RPC terminal. Select Allow once or Allow and trust in Portfolio. After manual SSH login, click Connected in TraceQt to hand over the terminal. Trust is scoped to the program path and digest and can be revoked in Settings.
 

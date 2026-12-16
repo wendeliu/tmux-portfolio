@@ -1,5 +1,6 @@
 //! Run only against an isolated raw echo process. See S-RPC.md.
 #[path = "srpc/mod.rs"]
+#[allow(dead_code)]
 mod srpc;
 use std::{io, time::Duration};
 

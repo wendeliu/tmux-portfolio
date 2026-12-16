@@ -452,16 +452,30 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires tmux and Unix sockets"]
     async fn exclusive_handoff_and_binary_echo() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        echo_through_handoff("srpc_echo.rs", false).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires tmux and Unix sockets"]
+    async fn exclusive_handoff_and_framed_echo() -> Result<()> {
+        echo_through_handoff("srpc_framed_echo.rs", true).await
+    }
+
+    async fn echo_through_handoff(example: &str, framed: bool) -> Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
         let path = dir.path().join("program with spaces");
         let done = dir.path().join("complete");
-        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/srpc_echo.rs");
+        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples")
+            .join(example);
         let source = format!(
             r#"
             #[path={example:?}] mod probe;
             fn main() {{
                 probe::main().unwrap();
-                std::fs::write({done:?}, b"done").unwrap();
+                if std::env::args_os().nth(1).as_deref() == Some({FLAG:?}.as_ref()) {{
+                    std::fs::write({done:?}, b"done").unwrap();
+                }}
             }}
         "#
         );
@@ -476,6 +490,13 @@ mod tests {
             .success());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
         let p = Program::load(&path)?;
+        let prepare = if framed {
+            let peer = dir.path().join("framed-peer");
+            fs::copy(&path, &peer)?;
+            format!("stty raw -echo && exec {} --listen", peer.display())
+        } else {
+            "stty raw -echo && read x && echo SRPC-READY && exec /bin/cat".into()
+        };
         fs::write(&path, b"replaced")?;
         let mut term = timeout(Duration::from_secs(5), Terminal::start()).await??;
         let socket = term.dir.path().join("tmux");
@@ -499,10 +520,8 @@ mod tests {
         assert!(term.handoff(&p).await.is_err());
         term.finish_login().await?;
         timeout(Duration::from_secs(3), other.wait()).await??;
-        term.command(
-            "send-keys -t %0 'stty raw -echo && read x && echo SRPC-READY && exec /bin/cat' Enter",
-        )
-        .await?;
+        term.command(&format!("send-keys -t %0 '{prepare}' Enter"))
+            .await?;
         timeout(Duration::from_secs(3), async {
             while term.state().await? != IDLE {
                 sleep(Duration::from_millis(20)).await;

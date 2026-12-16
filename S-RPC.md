@@ -6,7 +6,7 @@
 
 ## 中文
 
-本指南说明 tmux portfolio 在 Linux 上提供的本地终端交接接口。当前实现提供独占字节流，支持一次授权内持续收发。[S-RPC/1 线协议](S-RPC-v1.md)仍为草案，本文的 Rust 模块只封装底层 I/O。
+本指南说明 tmux portfolio 在 Linux 上提供的本地终端交接接口。受信任程序可在一次授权内持续读写独占字节流，也可与远端程序约定使用二进制帧。多路复用及通道流控由 [S-RPC/1 草案](S-RPC-v1.md)定义。
 
 ### 从 TraceQt 申请终端
 
@@ -42,6 +42,23 @@
 
 读写可由不同线程负责。使用缓冲读取时，后续数据必须从同一个缓冲器取出。若定长读取或完整写入中途失败，调用方无法从返回值确定已传输的字节数，应停止本次传输。底层字节流没有远端提交确认。
 
+### 二进制帧模式（SRPCB1）
+
+交接前将终端设为 raw 且关闭回显，再启动等待握手的远端程序。握手开始后，两端只在此数据流写入协议字节。应用自行选择使用此模式或原字节流接口。
+
+1. 客户端先发送 8 个 ASCII 字节 `SRPCB1-C`，远端验证后回复 `SRPCB1-S`。双方均不追加行尾。客户端核对响应后开始发送帧。
+2. 两个方向的帧格式相同。前 4 字节是大端序无符号长度，后面紧跟相同字节数的载荷。长度允许 0 至 65536。载荷可包含任意字节。载荷 `00 0a ff` 的完整帧为 `00 00 00 03 00 0a ff`。
+3. 读到完整帧后才交付载荷。帧边界的 EOF 表示传输结束。握手不符、长度超限、帧截断或 I/O 失败时结束本次传输。避免在同一流里重试部分帧。需要确认远端已处理时，由应用定义响应帧。
+
+| Rust 接口 | 用途 |
+| --- | --- |
+| `srpc::open_framed(timeout)` | 本机客户端发起握手，返回一个发送器和一个接收器 |
+| `srpc::framed::accept(reader, writer)` | 远端验证握手，返回同样的收发接口。远端 I/O 超时由传入的流决定 |
+| `FrameSender::send_frame(&[u8])` | 写入并刷新一帧。超长载荷在写入前返回错误 |
+| `FrameReceiver::recv_frame()` | 返回 `io::Result<Option<&[u8]>>`。空帧返回 `Some(&[])`，帧边界 EOF 返回 `None`。切片借用接收器的缓冲区 |
+
+收发器可以分别交给不同线程。远端程序也可以只使用独立的 [framed.rs](examples/srpc/framed.rs)。帧模式由两个端点实现，沿用相同的终端授权和交接流程。
+
 ### 本地回环验证
 
 在本仓库构建 Rust 示例并记录指纹。将编译结果安装到自己控制的私有目录。
@@ -60,14 +77,29 @@ stty raw -echo && read x && echo SRPC-READY && exec /bin/cat
 
 客户端先核对握手，再循环 128 次，每次发送 64 KiB 并比较返回的每个字节。GUI 只展示连接状态。要查看明确的通过或失败结果，可运行下方自动测试。
 
+验证帧模式时，构建 `srpc_framed_echo`，在 Portfolio 选择该程序。在专用登录终端启动它的远端模式，再分离并授权。以下命令用于本机回环，将路径换成对端实际安装路径。
+
 ```sh
+cargo build --locked --release --example srpc_framed_echo
+install -Dm700 target/release/examples/srpc_framed_echo "$HOME/.local/libexec/portfolio-srpc-framed-echo"
+sha256sum "$HOME/.local/libexec/portfolio-srpc-framed-echo"
+```
+
+```sh
+stty raw -echo && exec "$HOME/.local/libexec/portfolio-srpc-framed-echo" --listen
+```
+
+测试涵盖连续帧、空帧以及每轮 64 KiB 的二进制数据。
+
+```sh
+cargo test --locked --example srpc_framed_echo
 cargo test --locked --bin tmux-portfolio srpc -- --include-ignored
 cargo test --locked --test service trusted_transport_is_not_an_agent_capability -- --ignored
 ```
 
 ## English
 
-This guide covers the local Linux handoff in tmux portfolio. One authorized native client receives exclusive access to an SSH terminal stream. The [S-RPC/1 wire protocol](S-RPC-v1.md#english) remains a draft. The Rust module implements local byte I/O only.
+This guide covers the local Linux handoff in tmux portfolio. One authorized native client receives exclusive access to an SSH terminal stream and can use raw I/O or agree on binary framing with its peer. The [S-RPC/1 draft](S-RPC-v1.md#english) describes multiplexing and per-channel flow control.
 
 **Request from TraceQt.** Enter the local MCP URL in the S-RPC SSH dialog and request a terminal. Portfolio offers Deny, Allow once, or Allow and trust. Trust matches the verified executable path and SHA-256 and can be removed in Settings. Log in manually, then click Connected in TraceQt to detach and hand over the dedicated terminal. GET /api/mcp/srpc discovers a private Unix control socket. The desktop verifies the requesting process through kernel peer credentials. Neither HTTP nor the control socket carries terminal bytes.
 
@@ -84,4 +116,10 @@ The desktop owns approval and trust. No MCP tool or admin method can take over t
 
 **Rust API.** Call [`srpc::open(timeout)`](examples/srpc/mod.rs) once with a nonzero I/O timeout. `Sender::send` writes the full slice locally. `Receiver::recv` fills a fixed-size buffer. Use `Read::read` for incremental parsing. Keep one reader and one writer. A failed full write or exact read can leave an unknown partial transfer. End the stream on failure. Remote commit confirmation requires an application response.
 
-**Local verification.** Use the build commands above and select the installed [echo client](examples/srpc_echo.rs). In a disposable local login window run the `stty` line above, detach, verify the digest and authorize. The client checks a handshake and compares 8 MiB in 128 round trips. The GUI shows connection status only. The two Cargo test commands above report explicit pass/fail results.
+### Binary frame mode (SRPCB1)
+
+Put the dedicated terminal in raw mode with echo disabled and start the remote peer before handing the terminal to the client. Call `srpc::open_framed(timeout)` on the client and `srpc::framed::accept(reader, writer)` on the remote peer. The client sends the eight ASCII bytes `SRPCB1-C`, and the peer validates them and replies with `SRPCB1-S`. Both markers have no line ending.
+
+Each direction uses a four-byte unsigned big-endian length followed by 0 to 65536 payload bytes. `FrameSender::send_frame` writes and flushes one frame. `FrameReceiver::recv_frame` borrows the next complete payload from a reusable buffer. `Some(&[])` represents an empty frame and `None` represents EOF at a frame boundary. End the transfer on a handshake mismatch, oversized wire length, a truncated frame, or an I/O failure. Use an application response to confirm remote processing. The encoder and decoder are implemented in [framed.rs](examples/srpc/framed.rs).
+
+**Local verification.** The build and terminal commands above cover both [raw echo](examples/srpc_echo.rs) and [framed echo](examples/srpc_framed_echo.rs). For the framed example, start the installed peer with `--listen` in the disposable raw terminal before detaching and authorizing the client. The framed test compares empty, short, and 64 KiB frames across 128 iterations. The Cargo test commands report pass/fail results.
