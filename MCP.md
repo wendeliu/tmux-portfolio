@@ -19,6 +19,8 @@ pending 表示等待审批。每隔 1–2 秒查询原 requestId，可用 cancel
 
 请求中的 aiReviewState 表示模型审核进度。queued、reviewing、retry 表示等待模型或正在审核，manual 表示交给人工，skipped 表示该次审核已跳过。以请求的 status 为准，继续查询原 requestId。启用 AI 审核后，模型可批准或拒绝所有待批请求，包括终端创建、恢复授权、严重风险命令、原始输入、信号和文件传输。黑名单和策略禁止项直接拒绝，不能由模型放行。Agent 无需提供模型密钥。
 
+relay.status 传空对象可查看当前连接的 trusted。用户在「Agent 接入」开启信任后，已授权终端中的新 shell.exec 和普通模式 shell.send 完整输入行可自动通过审核，普通黑名单也会略过，匹配硬黑名单的输入仍会返回 BLACKLISTED。自动放行的请求返回 reviewStatus=trusted。终端授权、原始输入、信号和文件工具继续遵循各自的策略。用户取消信任或 Agent 建立新连接后，新命令按配置审批。
+
 ## terminal
 
 shell.exec 将命令文本和回车发送到当前 tmux 窗格。服务不跟踪完成时间、退出码或命令输出。先用 shell.capture 观察当前程序和提示符，再决定是否发送下一条命令，避免把命令输入交互程序。遇到提问时用 shell.send 回答。普通 shell.send 每次最多 4096 字节，输入缓冲到换行再送审。buffered 表示尚未提交。直发前需要 shell.raw 开启并确认审批，使用后关闭。shell.signal 的 SIGINT 和 EOF 可中断输入，SIGTERM 和 SIGHUP 会结束终端。

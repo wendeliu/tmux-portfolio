@@ -1631,6 +1631,97 @@ fn ai_reviews_admission_critical_input_and_file_operations_but_never_blacklists(
 
 #[test]
 #[ignore]
+fn agent_trust_skips_command_review_until_revoked() {
+    let mut s = Server::new();
+    let config = json!({"reviewMode":"manual","rules":[
+        {"name":"ordinary","kind":"blacklist","matchType":"prefix","pattern":"printf","sortOrder":0},
+        {"name":"hard","kind":"hard_blacklist","pattern":"printf hard-stop","sortOrder":1}
+    ]});
+    assert_eq!(
+        s.admin(json!({"action":"configure","config":config}))["result"]["status"],
+        "saved"
+    );
+    let a = Agent::new(&s);
+    let initial = a.call("relay.status", json!({}));
+    let agent = &initial["agentId"];
+    assert_eq!(initial["trusted"], false);
+    let b = Agent::new(&s);
+    let id = a.open_in_test_dir(&mut s, json!({"purpose":"test trust"}))["sessionId"].clone();
+    let exec = |command| {
+        a.call(
+            "shell.exec",
+            json!({"sessionId":id,"purpose":"test trust","command":command}),
+        )
+    };
+    let send = |data| {
+        a.call(
+            "shell.send",
+            json!({"sessionId":id,"purpose":"test trust","data":data}),
+        )
+    };
+    let pending = exec("echo still-pending");
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(exec("printf ordinary")["error"], "BLACKLISTED");
+    assert_eq!(
+        a.call("agentTrust", json!({"agent":agent,"trusted":true}))["error"],
+        "UNKNOWN_TOOL"
+    );
+    assert_eq!(
+        s.admin(json!({"action":"agentTrust","agent":agent,"trusted":true}))["result"]["trusted"],
+        true
+    );
+    assert_eq!(a.call("relay.status", json!({}))["trusted"], true);
+    assert_eq!(b.call("relay.status", json!({}))["trusted"], false);
+    assert_eq!(a.status(&pending["requestId"])["status"], "pending");
+
+    let trusted = exec("printf '%s%s\\n' trusted -exec");
+    assert_eq!(trusted["status"], "approved");
+    assert_eq!(trusted["reviewStatus"], "trusted");
+    assert_eq!(trusted["aiReviewState"], "off");
+    a.screen_containing(&id, "trusted-exec");
+    assert_eq!(
+        exec("echo preceding\nprintf hard-stop")["error"],
+        "BLACKLISTED"
+    );
+    assert_eq!(send("printf hard-")["status"], "buffered");
+    assert_eq!(send("stop\n")["error"], "BLACKLISTED");
+    assert_eq!(
+        send("printf '%s%s\\n' trusted -send\n")["reviewStatus"],
+        "trusted"
+    );
+    a.screen_containing(&id, "trusted-send");
+
+    let admission = a.call(
+        "shell.open",
+        json!({"workspace":s.dir.path(),"purpose":"new terminal","reuse":false}),
+    );
+    assert_eq!(admission["status"], "pending");
+    assert_eq!(
+        a.call(
+            "shell.raw",
+            json!({"sessionId":id,"on":true,"purpose":"interactive input"})
+        )["status"],
+        "pending"
+    );
+    assert_eq!(
+        s.admin(json!({"action":"agentTrust","agent":agent,"trusted":false}))["result"]["trusted"],
+        false
+    );
+    assert_eq!(exec("echo after-revocation")["status"], "pending");
+    assert_eq!(exec("printf ordinary")["error"], "BLACKLISTED");
+    assert_eq!(
+        a.call("relay.history", json!({"sessionId":id}))["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["approvedBy"] == "trusted")
+            .count(),
+        2
+    );
+}
+
+#[test]
+#[ignore]
 fn restart_checks_instance_and_activity_before_releasing_live_terminals() {
     let mut s = Server::new();
     let state = s.status();

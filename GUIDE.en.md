@@ -12,8 +12,8 @@ tmux portfolio runs on Linux under one local account. The desktop uses X11 or Wa
 
 | Starting point | How to launch |
 | --- | --- |
-| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.0_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
-| A portable archive | Extract `tmux-portfolio-0.5.0-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
+| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.2_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
+| A portable archive | Extract `tmux-portfolio-0.5.2-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
 | Source code | Install stable Rust and Cargo, then run the commands below. |
 
 ```bash

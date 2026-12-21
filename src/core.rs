@@ -77,6 +77,7 @@ struct Agent {
     since: u64,
     lease: Weak<()>,
     disabled: bool,
+    trusted: bool,
     ai_enabled: bool,
     ai_requirements: String,
 }
@@ -195,6 +196,10 @@ pub enum Admin {
     Revoke {
         id: String,
     },
+    AgentTrust {
+        agent: String,
+        trusted: bool,
+    },
     Disconnect {
         agent: String,
     },
@@ -285,6 +290,7 @@ impl Core {
             since: now(),
             lease,
             disabled: false,
+            trusted: false,
             ai_enabled: true,
             ai_requirements: String::new(),
         });
@@ -596,7 +602,12 @@ impl Core {
                 .map(|s| s.info().cwd.clone())
                 .unwrap_or_default()
         };
-        let verdict = self.policy.assess(&root, tool, &args)?;
+        let trusted_command = self.agents[agent].trusted
+            && matches!(tool, "shell.exec" | "shell.send")
+            && args["raw"] != true;
+        let verdict = self
+            .policy
+            .assess_with_trust(&root, tool, &args, trusted_command)?;
         let id = uid();
         let ttl = self.policy.config.approval_timeout_sec;
         let r = Request {
@@ -645,7 +656,9 @@ impl Core {
                 .is_some_and(|at| {
                     at.elapsed().as_secs() < 60 * self.policy.config.delegation_window_min
                 });
-        let source = if v.decision == "allow" {
+        let source = if trusted_command {
+            Some("trusted")
+        } else if v.decision == "allow" {
             Some(if v.matched_whitelist.is_some() {
                 "whitelisted"
             } else if v.matched_template.is_some() {
@@ -697,7 +710,7 @@ impl Core {
             json!({"requestId":id,"tool":r.tool,"via":source,"reason":reason}),
         )?;
         let result = if approve {
-            self.apply(id, &r, root).await
+            self.apply(id, &r, root, source == "trusted").await
         } else {
             if r.tool == "shell.send" {
                 if let Some(s) = self.sessions.get_mut(r.session()) {
@@ -748,7 +761,13 @@ impl Core {
         self.requests.get_mut(id).unwrap().outcome = reply;
         Ok(json!({"status":status,"requestId":id}))
     }
-    async fn apply(&mut self, key: &str, r: &Request, root: Option<String>) -> Result<Value> {
+    async fn apply(
+        &mut self,
+        key: &str,
+        r: &Request,
+        root: Option<String>,
+        trusted_command: bool,
+    ) -> Result<Value> {
         let a = &r.args;
         let agent = &r.agent;
         let id = r.session();
@@ -801,7 +820,9 @@ impl Core {
                 let s = self.sessions.get_mut(id).unwrap();
                 let i = s.info().clone();
                 ensure!(
-                    self.policy.assess(&i.cwd, tool, a)? == r.verdict,
+                    self.policy
+                        .assess_with_trust(&i.cwd, tool, a, trusted_command)?
+                        == r.verdict,
                     "POLICY_CHANGED"
                 );
                 s.activity = Instant::now();
@@ -880,7 +901,7 @@ impl Core {
                     return Ok(r.result(id));
                 }
                 return Ok(
-                    json!({"agentId":agent,"sessions":mine.len(),"activeSessions":mine.len(),
+                    json!({"agentId":agent,"trusted":self.agents[agent].trusted,"sessions":mine.len(),"activeSessions":mine.len(),
                         "reviewMode":self.policy.config.review_mode,"directSendMode":self.policy.config.direct_send_mode,
                         "transferReviewMode":self.policy.config.transfer_review_mode,
                         "redactionLabelCount":if mine.is_empty(){0}else{self.policy.labels("")["count"].as_u64().unwrap_or_default()},
@@ -1165,7 +1186,7 @@ impl Core {
                     .agents
                     .iter()
                     .filter(|(_, a)| !a.disabled)
-                    .map(|(k, a)| json!({"id":k,"name":a.name,"since":a.since}))
+                    .map(|(k, a)| json!({"id":k,"name":a.name,"since":a.since,"trusted":a.trusted}))
                     .collect();
                 let pending:Vec<_>=self.requests.iter().filter(|(_,r)|r.pending()).map(|(id,r)|{
                     let user=&self.agents[&r.agent];
@@ -1189,6 +1210,20 @@ impl Core {
                 workspace,
             } => return self.decide(&id, approve, workspace, "human", "").await,
             Admin::Revoke { id } => self.revoke(&id)?,
+            Admin::AgentTrust { agent, trusted } => {
+                self.active(&agent)?;
+                let current = self.agents.get_mut(&agent).context("AGENT_DISCONNECTED")?;
+                if current.trusted != trusted {
+                    self.db.audit(
+                        "agent_trust_changed",
+                        &agent,
+                        "",
+                        json!({"trusted":trusted}),
+                    )?;
+                    current.trusted = trusted;
+                }
+                return Ok(json!({"ok":true,"trusted":trusted}));
+            }
             Admin::Disconnect { agent } => self.disconnect(&agent)?,
             Admin::Close { id } => self.close(&id, false).await?,
             Admin::Connect { id, readonly } => {

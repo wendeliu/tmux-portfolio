@@ -552,6 +552,30 @@ impl eframe::App for App {
                                         ui.horizontal_wrapped(|ui| {
                                             ui.strong(text(&a["name"]));
                                             ui.monospace(text(&a["id"]));
+                                            if let Some(trusted) = a["trusted"].as_bool() {
+                                                ui.label(if trusted {
+                                                    lang.pick("已信任", "Trusted")
+                                                } else {
+                                                    lang.pick("未信任", "Untrusted")
+                                                });
+                                                let (label, hint) = if trusted {
+                                                    (
+                                                        lang.pick("取消信任", "Revoke trust"),
+                                                        lang.pick("新命令恢复按当前策略审批。", "Apply the configured review policy to new commands."),
+                                                    )
+                                                } else {
+                                                    (
+                                                        lang.pick("信任", "Trust"),
+                                                        lang.pick("当前连接在已授权终端提交的新命令自动通过，硬黑名单仍会拦截。", "Auto-approve new commands on this connection's authorized terminals. Hard blocklist rules still apply."),
+                                                    )
+                                                };
+                                                if ui.button(label).on_hover_text(hint).clicked() {
+                                                    self.perform(Admin::AgentTrust {
+                                                        agent: text(&a["id"]).into(),
+                                                        trusted: !trusted,
+                                                    });
+                                                }
+                                            }
                                             if ui.button(lang.pick("断开接入", "Disconnect")).clicked() {
                                                 self.perform(Admin::Disconnect {
                                                     agent: text(&a["id"]).into(),
@@ -564,9 +588,9 @@ impl eframe::App for App {
                             6 => self.preferences(ui, text(&state["url"])),
                             other => {
                                 let result = match other {
-                                    3 => self.console.overview(ui,lang),
-                                    4 => self.console.records(ui,lang),
-                                    _ => self.console.policy(ui, &self.root,lang),
+                                    3 => self.console.overview(ui,lang,self.theme),
+                                    4 => self.console.records(ui,lang,self.theme),
+                                    _ => self.console.policy(ui, &self.root,lang,self.theme),
                                 };
                                 if let Err(e) = result {
                                     self.message = self.lang.error(&e);

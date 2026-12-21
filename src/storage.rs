@@ -305,7 +305,8 @@ impl Store {
             (
                 "daily",
                 "date(at,'unixepoch','localtime')",
-                "at>=unixepoch('-6 days','start of day')",
+                "at >= unixepoch('now','localtime','start of day','-6 days','utc')
+                 AND at < unixepoch('now','localtime','start of day','+1 day','utc')",
             ),
             (
                 "hourly",
@@ -356,6 +357,31 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn daily_stats_cover_seven_local_calendar_days() -> Result<()> {
+        let db = Store::open(Path::new(":memory:"))?;
+        let today = chrono::Local::now().date_naive();
+        let mut expected = json!({});
+        for days in -7..=1 {
+            let day = today + chrono::Duration::days(days);
+            for time in ["00:00:00", "23:59:59"] {
+                let timestamp = format!("{day} {time}");
+                db.0.execute(
+                    "INSERT INTO commands(id,agent,terminal,at,data)
+                     VALUES(?1,'demo','session',unixepoch(?1,'utc'),'{\"riskLevel\":\"low\"}')",
+                    [&timestamp],
+                )?;
+            }
+            if (-6..=0).contains(&days) {
+                expected[day.to_string()] = json!(2);
+            }
+        }
+        let stats = db.stats()?;
+        assert_eq!(stats["daily"], expected);
+        assert_eq!(stats["commandCount"], 18);
+        Ok(())
+    }
+
     #[test]
     fn cursor_skips_new_rows_between_pages() -> Result<()> {
         let db = Store::open(Path::new(":memory:"))?;

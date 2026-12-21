@@ -35,7 +35,9 @@ tmux portfolio 在 Agent 和 tmux 之间提供本机 MCP 服务。**输出脱密
 | 接管与撤权 | 可写连接会暂停 Agent 写入并取消待批请求。点击「收回授权」可停止后续访问，保留会话和运行中的任务。需要终止任务时选择「结束会话」。 |
 | 事后审计 | 按会话查阅审批记录、命令和录制的终端输出，导出 JSON 或 CSV。 |
 
-对常用命令，你可以设置白名单和命令模板，也可以在「设置 → AI 审核 API → 配置 API」选择「本机」或「外部 HTTPS」，让模型批准或拒绝所有待批请求，包括严重风险操作。黑名单始终优先拦截。[先测试接口，再按 Agent 设置审核要求](GUIDE.zh-CN.md#ai-模型审核)。
+对常用命令，你可以设置白名单和命令模板，也可以在「设置 → AI 审核 API → 配置 API」选择「本机」或「外部 HTTPS」，让模型批准或拒绝所有待批请求，包括严重风险操作。命中拒绝规则的请求直接拦截，再进入审批的请求才会交给模型。[先测试接口，再按 Agent 设置审核要求](GUIDE.zh-CN.md#ai-模型审核)。
+
+在「Agent 接入」点击「信任」，该连接在已授权终端提交的新命令会跳过人工审核、AI 审核和普通黑名单。硬黑名单仍会拦截。点击「取消信任」即可恢复按当前策略审批。重新建立 MCP 连接时需要重新信任。
 
 Bash 使用当前系统账号的权限。审批时请检查命令实际访问的路径和外部服务，尤其是会读取文件或向外发送数据的命令。
 
@@ -130,7 +132,9 @@ tmux portfolio provides a local Model Context Protocol (MCP) service between age
 | Takeover and revocation | A writable connection pauses agent input and cancels pending requests. **Revoke** (收回授权) stops further access while keeping jobs alive. **End session** (结束会话) terminates the session and its jobs. |
 | Audit history | Search approvals, commands and recorded terminal output by session. Export records as JSON or CSV. |
 
-For recurring tasks, configure allowlists and command templates. To let a model approve or reject all pending requests, including critical actions, open **Settings → AI review API → Configure API** and select **Local** or **External HTTPS**. Blocklists always take priority. [Test the endpoint and set instructions for each agent](GUIDE.en.md#ai-review).
+For recurring tasks, configure allowlists and command templates. To let a model approve or reject all pending requests, including critical actions, open **Settings → AI review API → Configure API** and select **Local** or **External HTTPS**. Requests that the policy blocks are denied before review. [Test the endpoint and set instructions for each agent](GUIDE.en.md#ai-review).
+
+In **Agents**, click **Trust** to automatically approve new commands sent through that connection to its authorized terminals. Trusted commands bypass manual review, AI review, and ordinary blocklist rules. Hard blocklist rules still apply. Click **Revoke trust** to resume the configured review policy. Trust applies to the current MCP connection.
 
 Bash runs with your operating system account’s permissions. When reviewing a command, check which paths and external services it accesses, especially when it reads files or sends data elsewhere.
 
@@ -217,11 +221,15 @@ For headless use, start `tmux-portfolio serve` in one terminal and manage sessio
 从源码构建并运行测试。Build from source and run the tests.
 
 ```bash
-cargo build --locked --release
+./build-release.sh
 cargo test --locked
 cargo test --locked --test service -- --ignored
 cargo test --locked --test desktop -- --ignored
 ```
+
+默认生成 `target/release/tmux-portfolio`。使用本地依赖缓存离线编译时，运行 `./build-release.sh --offline`。
+
+The default output is `target/release/tmux-portfolio`. Run `./build-release.sh --offline` to build from the local dependency cache.
 
 桌面测试使用 Xvfb、xwininfo、dbus-run-session 和 GNOME Terminal。打包工具使用本机 Cargo 缓存、tar 和 dpkg-deb，在 `release/` 生成便携包、Debian 包和校验和。
 

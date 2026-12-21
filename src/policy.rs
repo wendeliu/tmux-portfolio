@@ -503,6 +503,15 @@ impl Policy {
         json!({"count":values.len(),"templates":values})
     }
     pub fn assess(&self, root: &str, tool: &str, a: &Value) -> Result<Verdict> {
+        self.assess_with_trust(root, tool, a, false)
+    }
+    pub fn assess_with_trust(
+        &self,
+        root: &str,
+        tool: &str,
+        a: &Value,
+        trusted_command: bool,
+    ) -> Result<Verdict> {
         if !self.config.allowed(root, tool) {
             return Ok(Verdict::denied("工作区禁止此操作"));
         }
@@ -515,7 +524,7 @@ impl Policy {
                 "shell.signal" => format!("{tool} {}", a["signal"].as_str().unwrap_or_default()),
                 _ => tool.to_owned(),
             };
-            let verdict = self.score(root, &operation, None);
+            let verdict = self.score(root, &operation, None, false);
             if verdict.decision == "deny" {
                 return Ok(verdict);
             }
@@ -534,7 +543,7 @@ impl Policy {
             let input = a["data"].as_str().unwrap_or_default();
             let normalized = input.replace("\r\n", "\n");
             // Raw mode and direct-send templates must not bypass command denials.
-            let verdict = self.command_verdict(root, &normalized.replace('\r', "\n"));
+            let verdict = self.command_verdict(root, &normalized.replace('\r', "\n"), false);
             if verdict.decision == "deny" {
                 return Ok(verdict);
             }
@@ -577,7 +586,7 @@ impl Policy {
                 .into_owned();
             let recursive = a["recursive"] == true;
             let pseudo = format!("{tool}{} {path}", if recursive { " -r" } else { "" });
-            let mut v = self.score(root, &pseudo, Some((&path, tool, recursive)));
+            let mut v = self.score(root, &pseudo, Some((&path, tool, recursive)), false);
             if (recursive || a["overwrite"] == true) && v.decision != "deny" {
                 v.level = Level::Critical;
                 v.score = v.score.max(80);
@@ -591,12 +600,16 @@ impl Policy {
             .or_else(|| a["data"].as_str())
             .context("INVALID_COMMAND")?;
         ensure!(!payload.contains("{SUDOPWD}"), "INVALID_COMMAND");
-        Ok(self.command_verdict(root, payload))
+        let mut verdict = self.command_verdict(root, payload, trusted_command);
+        if trusted_command && verdict.decision != "deny" {
+            verdict.decision = "allow";
+        }
+        Ok(verdict)
     }
-    fn command_verdict(&self, root: &str, payload: &str) -> Verdict {
-        let mut v = self.score(root, payload.trim(), None);
+    fn command_verdict(&self, root: &str, payload: &str, trusted_command: bool) -> Verdict {
+        let mut v = self.score(root, payload.trim(), None, trusted_command);
         for line in payload.lines().filter(|s| !s.trim().is_empty()) {
-            let line = self.score(root, line.trim(), None);
+            let line = self.score(root, line.trim(), None, trusted_command);
             if line.decision == "deny" {
                 return line;
             }
@@ -609,7 +622,13 @@ impl Policy {
         }
         v
     }
-    fn score(&self, root: &str, cmd: &str, file: Option<(&str, &str, bool)>) -> Verdict {
+    fn score(
+        &self,
+        root: &str,
+        cmd: &str,
+        file: Option<(&str, &str, bool)>,
+        trusted_command: bool,
+    ) -> Verdict {
         let cfg = &self.config.scoring;
         let mut reasons = vec![];
         let mut score = 0;
@@ -617,7 +636,7 @@ impl Policy {
         let mut white = None;
         let mut force = false;
         for (r, re) in &self.rules {
-            if !applies(&r.target_ids, root) {
+            if (trusted_command && r.kind == "blacklist") || !applies(&r.target_ids, root) {
                 continue;
             }
             let subject = if r.kind.starts_with("path") {

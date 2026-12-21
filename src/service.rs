@@ -21,6 +21,7 @@ pub const CAPABILITIES: &[&str] = &[
     "mcp.streamable-http",
     "tmux.restore",
     "restart.guarded",
+    "mcp.agent-trust",
     #[cfg(target_os = "linux")]
     "srpc.discovery.v1",
 ];

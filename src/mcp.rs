@@ -68,7 +68,7 @@ const TOOLS:&[(&str,&str,&str)]=&[
     ("shell.signal","Request SIGINT or EOF. SIGTERM and SIGHUP end the terminal.","sessionId signal purpose?"),
     ("shell.recv","Consume complete lines from the control stream.","sessionId waitMs?"),
     ("shell.capture","Read a snapshot of up to 100 lines without advancing recv.","sessionId lines?"),
-    ("relay.status","Query own requestId, cancel pending requests, or show admission status.","requestId? cancel?"),
+    ("relay.status","Query own requestId, cancel pending requests, or show connection status including command trust.","requestId? cancel?"),
     ("relay.history","Review this connection's history for a terminal.","sessionId? limit?"),
     ("relay.templates","List active approval exemptions.",""),
     ("relay.targets","List approved workspaces.",""),

@@ -108,15 +108,11 @@ pub(super) fn card(p: Palette) -> Frame {
         .stroke((1., p.line))
 }
 
-impl App {
-    pub(super) fn primary(&self, ui: &mut Ui, label: &str) -> egui::Response {
-        let p = self.theme.colors();
-        let fg = if self.theme == Theme::Dark {
-            p.bg
-        } else {
-            C::WHITE
-        };
-        let fill = if self.theme == Theme::Xp {
+impl Theme {
+    pub(super) fn primary(self, ui: &mut Ui, label: &str) -> egui::Response {
+        let p = self.colors();
+        let fg = if self == Theme::Dark { p.bg } else { C::WHITE };
+        let fill = if self == Theme::Xp {
             rgb(0x358223)
         } else {
             p.primary
@@ -127,7 +123,7 @@ impl App {
                 .stroke((1., p.primary))
                 .min_size(vec2(0., 34.)),
         );
-        if self.theme == Theme::Xp {
+        if self == Theme::Xp {
             let r = response.rect.shrink(2.);
             ui.painter()
                 .line_segment([r.left_top(), r.right_top()], (1., rgb(0x9fdc70)));
@@ -139,6 +135,12 @@ impl App {
                 .rect_filled(response.rect, p.radius.min(8), C::from_white_alpha(28));
         }
         response
+    }
+}
+
+impl App {
+    pub(super) fn primary(&self, ui: &mut Ui, label: &str) -> egui::Response {
+        self.theme.primary(ui, label)
     }
 
     pub(super) fn sidebar(&mut self, ctx: &egui::Context, state: &Value, narrow: bool) {
