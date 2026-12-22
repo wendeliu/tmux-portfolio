@@ -42,6 +42,11 @@ impl Sender {
     }
 }
 impl Receiver {
+    /// Disable the read timeout while an application is waiting for new data.
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+
     /// Read one complete, known-length payload, including embedded NULs.
     pub fn recv(&mut self, data: &mut [u8]) -> io::Result<()> {
         self.0.read_exact(data)

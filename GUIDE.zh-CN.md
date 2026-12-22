@@ -14,8 +14,8 @@
 
 | 来源 | 如何运行 |
 | --- | --- |
-| 已取得 Debian 包 | 在包所在目录运行 `sudo apt install ./tmux-portfolio_0.5.2_amd64.deb`，然后从应用菜单打开 **tmux portfolio** |
-| 已取得便携包 | 把 `tmux-portfolio-0.5.2-linux-x86_64.tar.gz` 解压到自己的可写目录，运行 `./bin/tmux-portfolio` |
+| 已取得 Debian 包 | 在包所在目录运行 `sudo apt install ./tmux-portfolio_0.5.3_amd64.deb`，然后从应用菜单打开 **tmux portfolio** |
+| 已取得便携包 | 把 `tmux-portfolio-0.5.3-linux-x86_64.tar.gz` 解压到自己的可写目录，运行 `./bin/tmux-portfolio` |
 | 源码 | 准备稳定版 Rust 和 Cargo，在 Ubuntu 上执行下列命令 |
 
 ```bash

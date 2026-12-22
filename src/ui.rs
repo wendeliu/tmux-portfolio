@@ -224,7 +224,11 @@ impl App {
     }
     fn terminals(&mut self, ui: &mut egui::Ui, state: &Value) {
         let lang = self.lang;
-        if rows(&state["sessions"]).is_empty() {
+        #[cfg(target_os = "linux")]
+        let has_srpc = self.srpc.has_sessions();
+        #[cfg(not(target_os = "linux"))]
+        let has_srpc = false;
+        if rows(&state["sessions"]).is_empty() && !has_srpc {
             chrome::empty(
                 ui,
                 self.theme,
@@ -236,6 +240,8 @@ impl App {
                 ),
             );
         }
+        #[cfg(target_os = "linux")]
+        self.srpc.terminals(ui, lang, self.theme);
         for s in rows(&state["sessions"]) {
             let id = text(&s["sessionId"]);
             chrome::card(self.theme.colors()).show(ui, |ui| {

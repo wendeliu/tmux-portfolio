@@ -2,7 +2,10 @@
 //! The only data path is the anonymous pipe-pane socket between tmux and
 //! the one program the operator started. The controller never reads payloads.
 pub mod incoming;
+mod lifecycle;
 use anyhow::{ensure, Context, Result};
+use lifecycle::Lifecycle;
+pub use lifecycle::{Identity, Stage, Status};
 use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, OFlags, SealFlags};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,7 +15,7 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         io::AsRawFd,
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -27,6 +30,12 @@ use tokio::{
 
 const FLAG: &str = "--tmux-portfolio-srpc-v1";
 const LIMIT: u64 = 256 * 1024 * 1024;
+const LOGIN_RC: &str = r#"
+alias ssh='/usr/bin/ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3'
+srpc-ssh() {
+    exec /usr/bin/ssh -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$@"
+}
+"#;
 
 struct Program {
     image: File,
@@ -112,6 +121,8 @@ impl Terminal {
             .permissions(std::fs::Permissions::from_mode(0o700))
             .prefix("portfolio-")
             .tempdir_in("/tmp")?;
+        let login_rc = dir.path().join("login.bash");
+        std::fs::write(&login_rc, LOGIN_RC)?;
         let mut cmd = Command::new(managed_tmux_program());
         cmd.env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -154,7 +165,10 @@ impl Terminal {
                 "40",
                 "/bin/bash",
                 "--noprofile",
-                "--norc",
+                "--rcfile",
+            ])
+            .arg(login_rc)
+            .args([
                 ";",
                 "set",
                 "-s",
@@ -260,6 +274,7 @@ impl Terminal {
 
     fn seal_login(&self) -> Result<()> {
         std::fs::remove_file(self.dir.path().join("tmux"))?;
+        std::fs::remove_file(self.dir.path().join("login.bash"))?;
         std::fs::remove_dir(self.dir.path())?;
         Ok(())
     }
@@ -305,26 +320,41 @@ impl Terminal {
     async fn run(
         &mut self,
         program: &Program,
-        status: &watch::Sender<(Stage, String)>,
-        grant: oneshot::Receiver<()>,
-    ) -> Result<()> {
-        let update = |stage| {
-            status.send_replace((stage, program.digest.clone()));
-        };
+        lifecycle: &mut Lifecycle,
+        mut grant: oneshot::Receiver<()>,
+    ) -> Result<Stage> {
         self.open_login().await?;
-        update(Stage::Login);
+        lifecycle.set(Stage::Login)?;
         while self.state().await? == ATTACHED {
             sleep(Duration::from_millis(300)).await;
         }
         ensure!(self.state().await? == IDLE, "unexpected client or pane");
-        update(Stage::Ready);
-        grant.await?;
-        self.handoff(program).await?;
-        update(Stage::Running);
-        while self.state().await.is_ok_and(|s| s == PIPED) {
-            sleep(Duration::from_millis(500)).await;
+        lifecycle.set(Stage::Ready)?;
+        loop {
+            match grant.try_recv() {
+                Ok(()) => break,
+                Err(oneshot::error::TryRecvError::Empty) => {}
+                Err(err) => return Err(err.into()),
+            }
+            sleep(Duration::from_millis(250)).await;
+            ensure!(
+                self.state().await? == IDLE,
+                "terminal changed while awaiting approval"
+            );
         }
-        Ok(())
+        self.handoff(program).await?;
+        lifecycle.set(Stage::Running)?;
+        Ok(self.wait_handoff().await)
+    }
+
+    async fn wait_handoff(&mut self) -> Stage {
+        loop {
+            match self.state().await {
+                Ok(state) if state == PIPED => sleep(Duration::from_millis(500)).await,
+                Ok(state) if state == IDLE => return Stage::Ended,
+                _ => return Stage::Disconnected,
+            }
+        }
     }
 
     async fn shutdown(&mut self) {
@@ -342,60 +372,55 @@ const ATTACHED: &str = "1:1:1:%0:2:0";
 const IDLE: &str = "1:1:1:%0:1:0";
 const PIPED: &str = "1:1:1:%0:1:1";
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Stage {
-    Checking,
-    Login,
-    Ready,
-    Running,
-    Ended,
-    Invalid,
-    Failed,
-}
-
 pub struct Connection {
-    pub status: watch::Receiver<(Stage, String)>,
+    pub identity: Identity,
+    pub status: watch::Receiver<Status>,
     grant: Option<oneshot::Sender<()>>,
     cancel: Option<oneshot::Sender<()>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Connection {
-    pub fn start(path: String) -> Self {
-        let (tx, status) = watch::channel((Stage::Checking, String::new()));
+    pub fn start(db: PathBuf, path: PathBuf, previous: Option<String>) -> Self {
+        let identity = Identity::new(path, previous, false);
+        let worker_identity = identity.clone();
+        let path = identity.path.clone();
+        let (tx, status) = Lifecycle::channel(Stage::Checking);
         let (grant, rx) = oneshot::channel();
         let (cancel, stop) = oneshot::channel();
         let worker = std::thread::spawn(move || {
-            let Ok(program) = Program::load(Path::new(&path)) else {
-                tx.send_replace((Stage::Invalid, String::new()));
+            let Ok(mut lifecycle) = Lifecycle::open(&db, worker_identity, tx, String::new()) else {
                 return;
             };
+            if lifecycle.set(Stage::Checking).is_err() {
+                return;
+            }
+            let Ok(program) = Program::load(&path) else {
+                let _ = lifecycle.set(Stage::Invalid);
+                return;
+            };
+            lifecycle.digest.clone_from(&program.digest);
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .map_err(anyhow::Error::from)
                 .and_then(|runtime| {
                     runtime.block_on(async {
+                        lifecycle.set(Stage::Opening)?;
                         let mut term = timeout(Duration::from_secs(5), Terminal::start()).await??;
                         let result = tokio::select! {
                             biased;
-                            _ = stop => Ok(()),
-                            result = term.run(&program, &tx, rx) => result,
+                            _ = stop => Ok(Stage::Cancelled),
+                            result = term.run(&program, &mut lifecycle, rx) => result,
                         };
                         term.shutdown().await;
                         result
                     })
                 });
-            tx.send_replace((
-                if result.is_ok() {
-                    Stage::Ended
-                } else {
-                    Stage::Failed
-                },
-                program.digest,
-            ));
+            let _ = lifecycle.finish(result);
         });
         Self {
+            identity,
             status,
             grant: Some(grant),
             cancel: Some(cancel),
@@ -403,11 +428,15 @@ impl Connection {
         }
     }
     pub fn approve(&mut self) {
-        if self.status.borrow().0 == Stage::Ready {
+        if self.status.borrow().stage == Stage::Ready {
             if let Some(grant) = self.grant.take() {
                 let _ = grant.send(());
             }
         }
+    }
+
+    pub fn cancel(&mut self) {
+        self.cancel.take();
     }
 }
 
@@ -459,6 +488,54 @@ mod tests {
     #[ignore = "requires tmux and Unix sockets"]
     async fn exclusive_handoff_and_framed_echo() -> Result<()> {
         echo_through_handoff("srpc_framed_echo.rs", true).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires tmux and OpenSSH"]
+    async fn login_installs_ssh_keepalive_and_reaps_a_closed_pane() -> Result<()> {
+        let mut term = timeout(Duration::from_secs(5), Terminal::start()).await??;
+        let dir = tempfile::tempdir()?;
+        let config = dir.path().join("ssh-config");
+        term.command(&format!(
+            "send-keys -t %0 'srpc-ssh -G -F /dev/null localhost > {}' Enter",
+            config.display()
+        ))
+        .await?;
+        timeout(Duration::from_secs(5), async {
+            while term.client.try_wait()?.is_none() {
+                sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        assert_eq!(
+            timeout(Duration::from_secs(5), term.wait_handoff()).await?,
+            Stage::Disconnected
+        );
+        let config = fs::read_to_string(config)?;
+        assert!(config.lines().any(|line| line == "serveraliveinterval 15"));
+        assert!(config.lines().any(|line| line == "serveralivecountmax 3"));
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_registers_a_new_attempt_linked_to_the_previous_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("audit.sqlite3");
+        let audit = crate::storage::Store::open(&db)?;
+        let path = dir.path().join("missing-program");
+        let first = Connection::start(db.clone(), path.clone(), None);
+        let first_id = first.identity.id.clone();
+        drop(first);
+        let retry = Connection::start(db, path, Some(first_id.clone()));
+        let retry_id = retry.identity.id.clone();
+        assert_ne!(first_id, retry_id);
+        drop(retry);
+        let history = audit.history(None, Some(&retry_id))?;
+        assert_eq!(history[0]["event"], "srpc_invalid");
+        assert_eq!(history[1]["event"], "srpc_checking");
+        assert_eq!(history[0]["detail"]["previousSessionId"], first_id);
+        Ok(())
     }
 
     async fn echo_through_handoff(example: &str, framed: bool) -> Result<()> {

@@ -1,5 +1,5 @@
 //! Local desktop application requests. The socket carries lifecycle messages only.
-use super::{Program, Terminal, ATTACHED, PIPED};
+use super::{Identity, Lifecycle, Program, Stage, Status, Terminal, ATTACHED, PIPED};
 use anyhow::{ensure, Context, Result};
 use rustix::process::geteuid;
 use std::{
@@ -60,22 +60,12 @@ impl Trust {
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Debug)]
-pub enum Phase {
-    Pending,
-    Opening,
-    Login,
-    Running,
-    Ended,
-    Failed,
-}
-
 pub struct Request {
-    pub path: PathBuf,
+    pub identity: Identity,
     pub digest: String,
-    pub phase: watch::Receiver<Phase>,
+    pub status: watch::Receiver<Status>,
     decision: Option<oneshot::Sender<bool>>,
-    _cancel: oneshot::Sender<()>,
+    cancel: Option<oneshot::Sender<()>>,
 }
 impl Request {
     pub fn decide(&mut self, allow: bool) {
@@ -84,7 +74,10 @@ impl Request {
         }
     }
     pub fn pending(&self) -> bool {
-        self.decision.is_some() && *self.phase.borrow() == Phase::Pending
+        self.decision.is_some() && self.status.borrow().stage == Stage::Pending
+    }
+    pub fn cancel(&mut self) {
+        self.cancel.take();
     }
 }
 
@@ -98,7 +91,7 @@ pub struct Inbox {
 
 impl Inbox {
     fn apply_trust(&self, r: &mut Request) {
-        if self.trust.matches(&r.path, &r.digest) {
+        if self.trust.matches(&r.identity.path, &r.digest) {
             r.decide(true);
         }
     }
@@ -111,11 +104,11 @@ impl Inbox {
 
     pub fn remember(&mut self, r: &mut Request) -> Result<()> {
         ensure!(
-            r.pending() && r.phase.has_changed().is_ok(),
+            r.pending() && r.status.has_changed().is_ok(),
             "request expired"
         );
         self.trust
-            .set(&self.file, &r.path, Some(r.digest.clone()))?;
+            .set(&self.file, &r.identity.path, Some(r.digest.clone()))?;
         r.decide(true);
         Ok(())
     }
@@ -125,11 +118,15 @@ impl Inbox {
     }
 
     pub fn listen(port: u16) -> Result<Self> {
-        let file = crate::local::data()?.join("srpc-trust.json");
-        Self::bind(endpoint(port)?, file)
+        let data = crate::local::data()?;
+        Self::bind(
+            endpoint(port)?,
+            data.join("srpc-trust.json"),
+            data.join("state.sqlite3"),
+        )
     }
 
-    fn bind(path: PathBuf, file: PathBuf) -> Result<Self> {
+    fn bind(path: PathBuf, file: PathBuf, db: PathBuf) -> Result<Self> {
         let trust = Trust::load(&file)?;
         let lock = File::options()
             .create(true)
@@ -164,9 +161,10 @@ impl Inbox {
                             let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
                             let tx = tx.clone();
                             let closing = lifetime.subscribe();
+                            let db = db.clone();
                             tokio::spawn(async move {
                                 let _permit = slot;
-                                if handle(&mut stream, tx, closing).await.is_err() {
+                                if handle(&mut stream, tx, closing, &db).await.is_err() {
                                     let _ = stream.write_all(b"FAILED\n").await;
                                 }
                             });
@@ -222,7 +220,8 @@ fn identify(pid: i32) -> Result<(PathBuf, Program)> {
 async fn handle(
     stream: &mut UnixStream,
     tx: mpsc::SyncSender<Request>,
-    mut closing: watch::Receiver<()>,
+    closing: watch::Receiver<()>,
+    db: &Path,
 ) -> Result<()> {
     let peer = stream.peer_cred()?;
     ensure!(peer.uid() == geteuid().as_raw(), "wrong uid");
@@ -231,45 +230,68 @@ async fn handle(
     timeout(Duration::from_secs(4), stream.read_exact(&mut open)).await??;
     ensure!(&open == b"SRPC/1 OPEN\n", "bad request");
     let (path, program) = tokio::task::spawn_blocking(move || identify(pid)).await??;
-    let (status, phase) = watch::channel(Phase::Pending);
+    let identity = Identity::new(path, None, true);
+    let (status_tx, status) = Lifecycle::channel(Stage::Pending);
+    let mut lifecycle = Lifecycle::open(db, identity.clone(), status_tx, program.digest.clone())?;
+    lifecycle.set(Stage::Pending)?;
     let (decision, approved) = oneshot::channel();
-    let (cancel, mut cancelled) = oneshot::channel();
-    tx.try_send(Request {
-        path,
-        digest: program.digest.clone(),
-        phase,
-        decision: Some(decision),
-        _cancel: cancel,
-    })
-    .map_err(|_| anyhow::anyhow!("queue full"))?;
+    let (cancel, cancelled) = oneshot::channel();
+    let result = async {
+        tx.try_send(Request {
+            identity,
+            digest: program.digest.clone(),
+            status,
+            decision: Some(decision),
+            cancel: Some(cancel),
+        })
+        .map_err(|_| anyhow::anyhow!("queue full"))?;
+        open_terminal(
+            stream,
+            &program,
+            &mut lifecycle,
+            approved,
+            cancelled,
+            closing,
+        )
+        .await
+    }
+    .await;
+    lifecycle.finish(result)
+}
+
+async fn open_terminal(
+    stream: &mut UnixStream,
+    program: &Program,
+    lifecycle: &mut Lifecycle,
+    approved: oneshot::Receiver<bool>,
+    mut cancelled: oneshot::Receiver<()>,
+    mut closing: watch::Receiver<()>,
+) -> Result<Stage> {
     stream.write_all(b"PENDING\n").await?;
     let mut early = [0; 1];
-    let allow = tokio::select! {
+    let declined = tokio::select! {
         biased;
-        _ = closing.changed() => false,
-        _ = stream.read(&mut early) => false,
-        answer = timeout(Duration::from_secs(180), approved) => matches!(answer, Ok(Ok(true))),
+        _ = closing.changed() => Some(Stage::Cancelled),
+        _ = &mut cancelled => Some(Stage::Cancelled),
+        _ = stream.read(&mut early) => Some(Stage::Cancelled),
+        answer = timeout(Duration::from_secs(180), approved) => {
+            (!matches!(answer, Ok(Ok(true)))).then_some(Stage::Denied)
+        },
     };
-    if !allow {
-        status.send_replace(Phase::Ended);
-        stream.write_all(b"DENIED\n").await?;
-        return Ok(());
+    if let Some(stage) = declined {
+        let _ = stream.write_all(b"DENIED\n").await;
+        return Ok(stage);
     }
-    status.send_replace(Phase::Opening);
+    lifecycle.set(Stage::Opening)?;
     stream.write_all(b"OPENING\n").await?;
     let mut terminal = timeout(Duration::from_secs(5), Terminal::start()).await??;
     let result = tokio::select! {
         biased;
-        _ = closing.changed() => Ok(()),
-        _ = &mut cancelled => Ok(()),
-        result = login(&mut terminal, stream, &program, &status) => result,
+        _ = closing.changed() => Ok(Stage::Cancelled),
+        _ = &mut cancelled => Ok(Stage::Cancelled),
+        result = login(&mut terminal, stream, program, lifecycle) => result,
     };
     terminal.shutdown().await;
-    status.send_replace(if result.is_ok() {
-        Phase::Ended
-    } else {
-        Phase::Failed
-    });
     result
 }
 
@@ -277,17 +299,23 @@ async fn login(
     term: &mut Terminal,
     stream: &mut UnixStream,
     program: &Program,
-    status: &watch::Sender<Phase>,
-) -> Result<()> {
+    lifecycle: &mut Lifecycle,
+) -> Result<Stage> {
     term.open_login().await?;
-    status.send_replace(Phase::Login);
+    lifecycle.set(Stage::Login)?;
     stream.write_all(b"LOGIN\n").await?;
     let mut message = [0; 10];
     let connected = stream.read_exact(&mut message);
     tokio::pin!(connected);
     loop {
         tokio::select! {
-            result = &mut connected => { result?; break; },
+            result = &mut connected => {
+                match result {
+                    Ok(_) => break,
+                    Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(Stage::Cancelled),
+                    Err(err) => return Err(err.into()),
+                }
+            },
             _ = sleep(Duration::from_millis(400)) => {
                 ensure!(term.state().await? == ATTACHED, "login window closed");
             }
@@ -297,15 +325,10 @@ async fn login(
     term.finish_login().await?;
     term.handoff(program).await?;
     ensure!(term.state().await? == PIPED, "handoff failed");
-    status.send_replace(Phase::Running);
-    stream.write_all(b"RUNNING\n").await?;
-    // The verified snapshot now owns the terminal independently of the request dialog.
-    // exec replaces the login shell, so normal remote service exit can
-    // close the control connection before a final pane status is available.
-    while term.state().await.is_ok_and(|s| s == PIPED) {
-        sleep(Duration::from_millis(500)).await;
-    }
-    Ok(())
+    lifecycle.set(Stage::Running)?;
+    // After successful handoff, a closed request dialog cannot revoke the stream.
+    let _ = timeout(Duration::from_secs(2), stream.write_all(b"RUNNING\n")).await;
+    Ok(term.wait_handoff().await)
 }
 
 #[cfg(test)]
@@ -333,6 +356,8 @@ mod tests {
     #[ignore = "requires tmux, a Rust compiler and Unix sockets"]
     async fn desktop_login_request() -> Result<()> {
         let dir = tempfile::tempdir()?;
+        let db = dir.path().join("audit.sqlite3");
+        let audit = crate::storage::Store::open(&db)?;
         let (app, address, mut inbox) = if let (Ok(app), Ok(port)) = (
             std::env::var("SRPC_TEST_APP"),
             std::env::var("SRPC_TEST_PORT"),
@@ -341,7 +366,7 @@ mod tests {
             (
                 app,
                 format!("http://127.0.0.1:{port}/api/mcp"),
-                Inbox::bind(endpoint(port)?, dir.path().join("trust.json"))?,
+                Inbox::bind(endpoint(port)?, dir.path().join("trust.json"), db.clone())?,
             )
         } else {
             let source = dir.path().join("client.rs");
@@ -354,8 +379,7 @@ mod tests {
                 fn main() {
                     let args: Vec<_> = env::args().collect();
                     if args[1] == "--tmux-portfolio-srpc-v1" {
-                        println!("exit");
-                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        std::thread::sleep(std::time::Duration::from_millis(600));
                         return;
                     }
                     let mut stream = UnixStream::connect(&args[1]).unwrap();
@@ -373,6 +397,9 @@ mod tests {
                         return;
                     }
                     writeln!(stream, "CONNECTED").unwrap();
+                    if args[2] == "4" {
+                        return;
+                    }
                     assert_eq!(input.next().unwrap().unwrap(), "RUNNING");
                 }
             "#,
@@ -388,7 +415,7 @@ mod tests {
             (
                 exe.display().to_string(),
                 path.display().to_string(),
-                Inbox::bind(path, dir.path().join("trust.json"))?,
+                Inbox::bind(path, dir.path().join("trust.json"), db.clone())?,
             )
         };
         for index in 0..3 {
@@ -398,7 +425,7 @@ mod tests {
                 .kill_on_drop(true)
                 .spawn()?;
             let mut req = inbox.requests.recv_timeout(Duration::from_secs(12))?;
-            assert_eq!(req.path, Path::new(&app));
+            assert_eq!(req.identity.path, Path::new(&app));
             inbox.apply_trust(&mut req);
             assert_eq!(req.pending(), index != 2);
             if index == 0 {
@@ -408,18 +435,58 @@ mod tests {
             }
             let code = timeout(Duration::from_secs(25), requester.wait()).await??;
             ensure!(code.success(), "test client exited: {code}");
-            if index != 0 {
-                timeout(Duration::from_secs(16), async {
-                    while !matches!(*req.phase.borrow(), Phase::Ended | Phase::Failed) {
-                        req.phase.changed().await?;
-                    }
-                    Ok::<_, anyhow::Error>(())
-                })
-                .await??;
-                assert_eq!(*req.phase.borrow(), Phase::Ended);
+            let expected = if index == 0 {
+                Stage::Denied
+            } else {
+                Stage::Ended
+            };
+            let status = req.status.wait_for(|s| s.stage.finished());
+            assert_eq!(
+                timeout(Duration::from_secs(16), status).await??.stage,
+                expected
+            );
+            let history = audit.history(None, Some(&req.identity.id))?;
+            let events: Vec<_> = history
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["event"].as_str().unwrap())
+                .collect();
+            if index == 0 {
+                assert_eq!(events, ["srpc_denied", "srpc_requested"]);
+            } else {
+                assert_eq!(
+                    events,
+                    [
+                        "srpc_ended",
+                        "srpc_running",
+                        "srpc_login",
+                        "srpc_opening",
+                        "srpc_requested"
+                    ]
+                );
+                assert_eq!(history[0]["detail"]["sha256"], req.digest);
             }
         }
         if std::env::var_os("SRPC_TEST_APP").is_none() {
+            let mut requester = tokio::process::Command::new(&app)
+                .arg(&address)
+                .arg("4")
+                .kill_on_drop(true)
+                .spawn()?;
+            let mut req = inbox.requests.recv_timeout(Duration::from_secs(8))?;
+            inbox.apply_trust(&mut req);
+            ensure!(timeout(Duration::from_secs(5), requester.wait())
+                .await??
+                .success());
+            let status = req.status.wait_for(|s| s.stage.finished());
+            assert_eq!(
+                timeout(Duration::from_secs(16), status).await??.stage,
+                Stage::Ended
+            );
+            let history = audit.history(None, Some(&req.identity.id))?;
+            assert_eq!(history[1]["event"], "srpc_running");
+
             let mut requester = tokio::process::Command::new(&app)
                 .arg(&address)
                 .arg("3")
@@ -428,14 +495,14 @@ mod tests {
             let mut req = inbox.requests.recv_timeout(Duration::from_secs(8))?;
             inbox.apply_trust(&mut req);
             timeout(Duration::from_secs(10), async {
-                while *req.phase.borrow() != Phase::Login {
-                    req.phase.changed().await?;
+                while req.status.borrow().stage != Stage::Login {
+                    req.status.changed().await?;
                 }
                 Ok::<_, anyhow::Error>(())
             })
             .await??;
             drop(inbox);
-            assert_eq!(*req.phase.borrow(), Phase::Ended);
+            assert_eq!(req.status.borrow().stage, Stage::Cancelled);
             assert!(timeout(Duration::from_secs(3), requester.wait())
                 .await??
                 .success());

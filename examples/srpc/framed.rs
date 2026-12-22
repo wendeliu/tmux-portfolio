@@ -96,25 +96,30 @@ impl<W: Write> FrameSender<W> {
 impl<R: Read> FrameReceiver<R> {
     /// Read one frame into a reusable buffer. None means EOF at a frame boundary.
     pub fn recv_frame(&mut self) -> io::Result<Option<&[u8]>> {
+        self.recv_with_header(read_header)
+    }
+
+    fn recv_with_header(
+        &mut self,
+        start: impl FnOnce(&mut R, &mut [u8; 4]) -> io::Result<usize>,
+    ) -> io::Result<Option<&[u8]>> {
         if self.failed {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "frame reader failed",
             ));
         }
-        let result = self.read_frame();
+        let result = self.read_frame(start);
         self.failed = result.is_err();
         Ok(result?.then_some(self.payload.as_slice()))
     }
 
-    fn read_frame(&mut self) -> io::Result<bool> {
+    fn read_frame(
+        &mut self,
+        start: impl FnOnce(&mut R, &mut [u8; 4]) -> io::Result<usize>,
+    ) -> io::Result<bool> {
         let mut header = [0; 4];
-        let count = loop {
-            match self.reader.read(&mut header) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                result => break result?,
-            }
-        };
+        let count = start(&mut self.reader, &mut header)?;
         if count == 0 {
             return Ok(false);
         }
@@ -129,6 +134,37 @@ impl<R: Read> FrameReceiver<R> {
         self.payload.resize(len, 0);
         self.reader.read_exact(&mut self.payload)?;
         Ok(true)
+    }
+}
+
+fn read_header(reader: &mut impl Read, header: &mut [u8; 4]) -> io::Result<usize> {
+    loop {
+        match reader.read(header) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl FrameReceiver<std::os::unix::net::UnixStream> {
+    /// Wait at a frame boundary. Once bytes arrive, bound each remaining read.
+    pub fn recv_frame_waiting(
+        &mut self,
+        partial_timeout: std::time::Duration,
+    ) -> io::Result<Option<&[u8]>> {
+        if partial_timeout.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "zero frame timeout",
+            ));
+        }
+        self.recv_with_header(|reader, header| {
+            reader.set_read_timeout(None)?;
+            let result = read_header(reader, header);
+            reader.set_read_timeout(Some(partial_timeout))?;
+            result
+        })
     }
 }
 
@@ -202,6 +238,32 @@ mod tests {
             ErrorKind::BrokenPipe
         );
         assert_eq!(&buffer, b"SRPCB1-C\0\0\0\x02a");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_frame_boundary_can_wait_but_partial_frame_times_out() -> io::Result<()> {
+        use std::{os::unix::net::UnixStream, thread, time::Duration};
+
+        let (reader, mut peer) = UnixStream::pair()?;
+        let partial_timeout = Duration::from_millis(40);
+        reader.set_read_timeout(Some(partial_timeout))?;
+        let (_, mut recv) = frame_stream(reader, io::sink());
+        let background = thread::spawn(move || -> io::Result<()> {
+            thread::sleep(Duration::from_millis(150));
+            peer.write_all(b"\0\0\0\x02ok\0")?;
+            thread::sleep(Duration::from_millis(200));
+            Ok(())
+        });
+        assert_eq!(recv.recv_frame_waiting(partial_timeout)?, Some(&b"ok"[..]));
+        let err = recv.recv_frame_waiting(partial_timeout).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+        assert_eq!(recv.recv_frame().unwrap_err().kind(), ErrorKind::BrokenPipe);
+        background.join().unwrap()?;
         Ok(())
     }
 }

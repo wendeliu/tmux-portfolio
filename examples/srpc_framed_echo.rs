@@ -25,7 +25,7 @@ pub fn main() -> io::Result<()> {
         send.send_frame(&[])?;
         send.send_frame(&payload)?;
         for expected in [&b"\0\r\n\xff"[..], &[][..], payload.as_slice()] {
-            if recv.recv_frame()? != Some(expected) {
+            if recv.recv_frame_waiting(Duration::from_secs(10))? != Some(expected) {
                 return Err(io::Error::other("S-RPC binary frame echo mismatch"));
             }
         }

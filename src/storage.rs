@@ -6,6 +6,15 @@ use std::path::Path;
 
 pub struct Store(Connection);
 impl Store {
+    #[cfg(target_os = "linux")]
+    pub fn open_srpc_audit(path: &Path) -> Result<Self> {
+        // The service owns schema initialization and startup recovery.
+        Ok(Self(Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
