@@ -96,6 +96,7 @@ struct Entry {
     id: String,
     socket: String,
     directory: PathBuf,
+    bash_rc: Option<String>,
     // Serializes bootstrap, probes, and cleanup. Never held by authorization's
     // initial phase check, so a starting/closing entry never receives a grant.
     operation: Mutex<()>,
@@ -193,7 +194,7 @@ impl ManagedTerminalManager {
         cwd: Option<String>,
         title: Option<String>,
     ) -> Result<ManagedTerminalInfo> {
-        self.create_owned(cwd, title, false).await
+        self.create_owned(cwd, title, false, None).await
     }
 
     /// Create an owned Bash session without a desktop viewer.
@@ -202,7 +203,17 @@ impl ManagedTerminalManager {
         cwd: Option<String>,
         title: Option<String>,
     ) -> Result<ManagedTerminalInfo> {
-        self.create_owned(cwd, title, true).await
+        self.create_owned(cwd, title, true, None).await
+    }
+
+    /// The embedding application supplies trusted startup code, never the workspace.
+    pub async fn create_headless_with_bash_rc(
+        self: &Arc<Self>,
+        cwd: Option<String>,
+        title: Option<String>,
+        bash_rc: String,
+    ) -> Result<ManagedTerminalInfo> {
+        self.create_owned(cwd, title, true, Some(bash_rc)).await
     }
 
     // Pending entries and failed cleanup count against quota. Cancellation rolls
@@ -215,6 +226,7 @@ impl ManagedTerminalManager {
         cwd: Option<String>,
         title: Option<String>,
         headless: bool,
+        bash_rc: Option<String>,
     ) -> Result<ManagedTerminalInfo> {
         self.check_running()?;
         if !headless {
@@ -247,6 +259,7 @@ impl ManagedTerminalManager {
                 id: id.clone(),
                 socket,
                 directory,
+                bash_rc,
                 operation: Mutex::new(()),
                 state: Mutex::new(EntryState {
                     phase: Phase::Starting,
@@ -426,11 +439,23 @@ impl ManagedTerminalManager {
     ) -> Result<ManagedTerminalInfo> {
         self.check_creation_live(entry, result_tx).await?;
         let session_name = format!("agent-{}", entry.id);
+        let rc = entry.directory.join("portfolio.bash");
+        let rc_path = if let Some(script) = &entry.bash_rc {
+            tokio::fs::write(&rc, script).await.map_err(|error| Error::Tmux {
+                message: format!("cannot prepare private Bash startup file: {error}"),
+            })?;
+            Some(rc.to_str().ok_or_else(|| Error::Tmux {
+                message: "invalid Bash startup path".into(),
+            })?)
+        } else {
+            None
+        };
         let session = tmux::create_managed_session_with_program(
             &self.programs.tmux,
             &session_name,
             cwd,
             &entry.socket,
+            rc_path,
         )
         .await?;
         self.check_creation_live(entry, result_tx).await?;
@@ -1549,6 +1574,7 @@ exit 0
                 id: id.clone(),
                 socket,
                 directory,
+                bash_rc: None,
                 operation: Mutex::new(()),
                 state: Mutex::new(EntryState {
                     phase,

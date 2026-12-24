@@ -148,6 +148,8 @@ fn short(v: &str) -> String {
 fn label(field: &str, lang: Language) -> &str {
     match field {
         "enabled" => lang.pick("启用", "Enabled"),
+        "autoReview" => lang.pick("AI 自动审批", "AI auto-review"),
+        "copilotEnabled" => "Terminal Copilot",
         "reviewMode" => lang.pick("审查模式", "Review mode"),
         "directSendMode" => lang.pick("直发策略", "Raw input policy"),
         "transferReviewMode" => lang.pick("传输策略", "Transfer policy"),
@@ -419,6 +421,9 @@ impl Console {
             } else {
                 lang.pick("未开启", "Disabled")
             });
+            if self.ai["copilotEnabled"] == true {
+                ui.label(lang.pick("终端 Copilot 已开启", "Terminal Copilot on"));
+            }
             if let Some(origin) = self.ai["endpointOrigin"].as_str() {
                 let kind = if self.ai["external"] == true {
                     lang.pick("外部 HTTPS", "External HTTPS")
@@ -521,9 +526,14 @@ impl Console {
                 self.select_ai_service(true);
             }
         });
-        for field in ["enabled", "apiUrl", "model", "requestFormat"] {
+        editor(ui, "autoReview", &mut self.ai_draft["enabled"], 6, lang);
+        for field in ["copilotEnabled", "apiUrl", "model", "requestFormat"] {
             editor(ui, field, &mut self.ai_draft[field], 6, lang);
         }
+        ui.weak(lang.pick(
+            "Copilot 独立于自动审批。在新终端输入 //需求 并回车，仅将需求发给上述模型。检查生成的命令后再回车执行。",
+            "Copilot works independently of AI review. In a new terminal, type //request and press Enter to send only the request to this model. Check the command before pressing Enter again.",
+        ));
         let url = text(&self.ai_draft["apiUrl"]).trim();
         let changed_endpoint = url != self.saved_ai_url.trim();
         if url != text(&previous["apiUrl"]).trim() {

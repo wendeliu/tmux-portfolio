@@ -2380,7 +2380,7 @@ fn new_session_parse_error(output: &str) -> Error {
 /// clean Bash pane. Shell argv and cwd are separate arguments, never shell text.
 /// The manager owns rollback if creation succeeds but later attachment fails.
 pub async fn create_managed_session(name: &str, cwd: &str, socket: &str) -> Result<Session> {
-    create_managed_session_with_program(managed_tmux_program(), name, cwd, socket).await
+    create_managed_session_with_program(managed_tmux_program(), name, cwd, socket, None).await
 }
 
 /// create_managed_session 的测试入口，允许注入 tmux 程序路径。
@@ -2389,6 +2389,7 @@ pub(crate) async fn create_managed_session_with_program(
     name: &str,
     cwd: &str,
     socket: &str,
+    bash_rc: Option<&str>,
 ) -> Result<Session> {
     if ssh_enabled()? {
         return Err(Error::InvalidArgument {
@@ -2401,25 +2402,16 @@ pub(crate) async fn create_managed_session_with_program(
             message: "managed cwd must be an existing absolute directory".into(),
         });
     }
-    let output = execute_managed_tmux_with_program(
-        program,
-        &[
-            "new-session",
-            "-d",
-            "-P",
-            "-F",
-            SESSION_FORMAT,
-            "-s",
-            name,
-            "-c",
-            cwd,
-            "/bin/bash",
-            "--noprofile",
-            "--norc",
-        ],
-        socket,
-    )
-    .await?;
+    let mut args = vec![
+        "new-session", "-d", "-P", "-F", SESSION_FORMAT, "-s", name, "-c", cwd,
+        "/bin/bash", "--noprofile",
+    ];
+    if let Some(path) = bash_rc {
+        args.extend(["--rcfile", path]);
+    } else {
+        args.push("--norc");
+    }
+    let output = execute_managed_tmux_with_program(program, &args, socket).await?;
     if let Some(session) = parse_created_session(&output).filter(|session| session.name == name) {
         return Ok(session);
     }

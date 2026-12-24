@@ -76,6 +76,19 @@ impl Queue {
 }
 
 impl Core {
+    pub(crate) fn copilot_target(&self, socket: &str) -> Result<(Record, AiConfig, String)> {
+        ensure!(!self.stopping, "STOPPING");
+        let session = self
+            .sessions
+            .values()
+            .find(|s| s.info().socket == socket)
+            .context("SESSION_GONE")?;
+        ensure!(session.record.has_copilot(), "COPILOT_DISABLED");
+        let mut cfg = self.policy.config.ai.clone();
+        self.resolve_model(&mut cfg);
+        Ok((session.record.clone(), cfg, self.review_key().to_owned()))
+    }
+
     pub(super) fn model_key_for(&self, cfg: &AiConfig, update: Option<String>) -> Result<String> {
         if let Some(key) = update {
             let key = key.trim().to_owned();
@@ -258,7 +271,7 @@ impl Core {
             }).collect();
         let (origin, external) = reviewer::destination(&self.policy.config.ai.api_url)?;
         Ok(
-            json!({"enabled":self.policy.config.ai.enabled,"agents":agents,
+            json!({"enabled":self.policy.config.ai.enabled,"copilotEnabled":self.policy.config.ai.copilot_enabled,"agents":agents,
             "endpointOrigin":reviewer::redact_key(&origin,self.review_key()),"external":external,
             "usingEnvironmentKey":self.settings.model_api_key.is_empty() && !self.review_key().is_empty(),
             "credentialConfigured":!self.settings.model_api_key.is_empty(),

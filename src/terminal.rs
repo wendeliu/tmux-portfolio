@@ -25,6 +25,8 @@ pub struct Record {
     pub info: ManagedTerminalInfo,
     pub personal: bool,
     socket: (u64, u64),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bash_rc: Option<(u64, u64)>,
     root: (u64, u64),
 }
 fn identity(m: &fs::Metadata) -> (u64, u64) {
@@ -34,10 +36,17 @@ impl Record {
     pub fn new(info: ManagedTerminalInfo, personal: bool) -> Result<Self> {
         Ok(Self {
             socket: identity(&fs::symlink_metadata(&info.socket)?),
+            bash_rc: fs::symlink_metadata(Path::new(&info.socket).with_file_name("portfolio.bash"))
+                .ok()
+                .filter(|m| m.is_file())
+                .map(|m| identity(&m)),
             root: identity(&fs::metadata(&info.cwd)?),
             info,
             personal,
         })
+    }
+    pub fn has_copilot(&self) -> bool {
+        self.bash_rc.is_some()
     }
     pub fn check_root(&self, m: &fs::Metadata) -> Result<()> {
         ensure!(identity(m) == self.root && m.is_dir(), "WORKSPACE_CHANGED");
@@ -71,6 +80,13 @@ impl Record {
             fs::remove_file(path)?;
         }
         if let Some(dir) = path.parent() {
+            // Recovered servers no longer have a manager to clean up their private rc file.
+            let rc = dir.join("portfolio.bash");
+            if self.bash_rc.is_some_and(|saved| {
+                fs::symlink_metadata(&rc).is_ok_and(|m| m.is_file() && identity(&m) == saved)
+            }) {
+                fs::remove_file(rc)?;
+            }
             let _ = fs::remove_dir(dir);
         }
         Ok(())

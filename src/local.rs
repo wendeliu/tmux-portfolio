@@ -115,6 +115,9 @@ async fn handle(stream: tokio::net::UnixStream, state: Shared) -> Result<()> {
     let desktop = tokio::time::timeout(Duration::from_secs(3), async {
         let mut input = (&mut input).take(2097153);
         input.read_until(b'\n', &mut buf).await?;
+        if buf.starts_with(crate::copilot::PREFIX) {
+            return Ok(false);
+        }
         #[cfg(target_os = "linux")]
         if buf == crate::srpc::desktop::GREETING {
             return Ok::<_, std::io::Error>(true);
@@ -123,6 +126,9 @@ async fn handle(stream: tokio::net::UnixStream, state: Shared) -> Result<()> {
         Ok(false)
     })
     .await??;
+    if let Some(frame) = buf.strip_prefix(crate::copilot::PREFIX) {
+        return crate::copilot::serve(input, state, frame).await;
+    }
     #[cfg(target_os = "linux")]
     if desktop {
         // 2026-12-22 目的 避免同一账号下的应用申请者获得桌面管理权限。

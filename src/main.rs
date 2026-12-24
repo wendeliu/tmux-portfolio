@@ -1,3 +1,4 @@
+mod copilot;
 mod core;
 mod diagnostics;
 mod export;
@@ -39,6 +40,13 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Action {
+    #[command(hide = true)]
+    Copilot,
+    #[command(hide = true, disable_help_flag = true)]
+    CopilotSsh {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Start the local service without a GUI
     Serve {
         /// Override and remember the MCP port. Use 0 for a temporary free port.
@@ -341,6 +349,8 @@ fn desktop() -> Result<()> {
 }
 fn main() -> Result<()> {
     let action = match Args::parse().command.unwrap_or(Action::Desktop) {
+        Action::Copilot => return copilot::client(),
+        Action::CopilotSsh { args } => std::process::exit(copilot::ssh::run(args)?),
         Action::Serve {
             port,
             background,
@@ -404,6 +414,9 @@ fn main() -> Result<()> {
                 "AI 审核接口  {}  {origin}",
                 if external { "外部 HTTPS" } else { "本机" }
             );
+            if policy.config.ai.copilot_enabled {
+                println!("Terminal Copilot 已开启，新终端中 // 后的需求将发送到此接口");
+            }
             if check {
                 println!("配置校验通过");
                 return Ok(());

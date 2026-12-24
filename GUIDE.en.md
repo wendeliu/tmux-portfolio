@@ -4,16 +4,22 @@
 
 Start a personal terminal, let an agent request its own `build` session, approve one `pwd` command and check the result in the audit history. The screenshots show the English interface in the Light theme with demo paths, clients, IDs and records. Substitute your own directory and the IDs returned by your service.
 
-[Installation](#installation) · [First terminal](#first-terminal) · [Settings](#settings) · [Connect an agent](#connect-an-agent) · [First approval](#walkthrough) · [MCP tools](#mcp-tools) · [File transfers](#file-transfers) · [Redaction](#redaction) · [Policies](#policies) · [AI review](#ai-review) · [History](#history) · [Troubleshooting](#troubleshooting)
+[Installation](#installation) · [First terminal](#first-terminal) · [Terminal Copilot](#terminal-copilot) · [Settings](#settings) · [Connect an agent](#connect-an-agent) · [First approval](#walkthrough) · [MCP tools](#mcp-tools) · [File transfers](#file-transfers) · [Redaction](#redaction) · [Policies](#policies) · [AI review](#ai-review) · [History](#history) · [Troubleshooting](#troubleshooting)
 
 ## Installation
 
 tmux portfolio runs on Linux under one local account. The desktop uses X11 or Wayland and OpenGL. The examples use Ubuntu 24.04, Bash and tmux 3.4. The packaged x86-64 binaries require glibc 2.39 or newer.
 
+<!--
+2026-12-22 Purpose Align the installation examples with the 0.5.4 session lifecycle update.
+Approach Use the new version in both package filenames. Readers still choose the command
+that matches the Debian package or portable archive they already have.
+-->
+
 | Starting point | How to launch |
 | --- | --- |
-| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.3_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
-| A portable archive | Extract `tmux-portfolio-0.5.3-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
+| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.11_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
+| A portable archive | Extract `tmux-portfolio-0.5.11-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
 | Source code | Install stable Rust and Cargo, then run the commands below. |
 
 ```bash
@@ -38,6 +44,26 @@ CLI examples assume `tmux-portfolio` is on your PATH. After building from source
 ![The personal dev-server session and the agent-owned build session have different controls](preview/light.png)
 
 The `dev-server` card belongs to you. The `build` card belongs to an agent and has a **Revoke** button. Each card shows the workspace and how many writers and viewers are attached. Click the terminal ID to copy it. The service uses private tmux instances. Use the GUI or `tmux-portfolio connect` to reach them.
+
+### Terminal Copilot
+
+Open **Settings → AI review API → Configure API**, configure a [model endpoint](#ai-review), select **Terminal Copilot** and save. Copilot defaults to off (`ai.copilotEnabled`). It shares the endpoint, model, key and timeout with AI review. You can leave **AI auto-review** off.
+
+1. Create and connect to a new managed Bash terminal. Existing sessions keep their bindings.
+2. At an empty prompt, type `//show disk usage in this directory` and press Enter once. Press `Ctrl+C` to cancel generation.
+3. The suggested command, for example `du -h -d1`, replaces the input with the cursor at the end. Review or edit it before pressing Enter again to execute. Cancellation, timeouts and multiline replies leave the original request editable.
+
+Only `//` at the very start of the complete input triggers Copilot. A leading space, `echo //text`, URLs and continuation lines keep their normal behavior. A bare `//` stays editable.
+
+Use Copilot at a writable interactive Bash prompt. It sends the single-line request after `//` to the configured model without attaching history, terminal output, file contents or environment variables. Keep secrets out of requests. With `custom-json`, the endpoint receives `model`, `system` and `prompt` and can return `{"command":"du -h -d1"}`. This feature uses the Bash Readline buffer interface and was tested on Linux with Bash 5.2.
+
+#### Copilot over SSH
+
+With service version 0.5.9 or later, enable Copilot and **create a new terminal**. Connect with `ssh user@host` or `ssh -p 2222 user@host`. Existing sessions need a fresh start. At the remote Bash prompt, type `//show disk usage in this directory` and press Enter. Review the suggestion before pressing Enter again to run it remotely.
+
+- Direct interactive Bash logins require Bash 4 or later, Readline, `base64 -d` and `tr` on the remote host. In 0.5.11, the session loads the Bash profile before installing the binding and keeps existing prompt hooks. Nested shells and remote tmux sessions do not inherit the binding automatically.
+- The SSH remote command sets up a temporary binding for this login without writing startup files. The request and suggestion travel over the current SSH connection. The local service calls the model and retains the key. Use this feature only with trusted hosts.
+- `ssh host command`, `ssh -T`, `ssh -N` and redirected input keep native SSH behavior. For hosts with a configured `RemoteCommand` or restrictions on remote commands, use `command ssh user@host` to skip the binding.
 
 ### Headless operation
 
@@ -254,7 +280,7 @@ tmux-portfolio simulate 'pwd' --workspace .
    - Choose the format your service accepts from `openai-chat`, `anthropic-messages` and `custom-json`.
 2. Enter a **Model API key** if needed. Editing the URL clears any unsaved key. If the previous endpoint has a saved key, enter the new key or select **Clear saved key**. OpenAI and custom requests use Bearer authentication. Anthropic uses `x-api-key`. A blank model field uses `AI_REVIEW_MODEL` from the service environment. Keep credentials out of URLs, model names and instructions.
 3. Expand **Review instructions, timeout and retries**. For example, ask the model to approve only read-only checks relevant to the task. Set history to 0 to omit previous commands. Choose **Test current settings** before saving or enabling. The test sends a sample command without executing it. The result updates automatically with HTTP status, elapsed time and decision. If the endpoint responds without a usable decision, check the format and ask for JSON such as `{"decision":"reject","reason":"Purpose is unclear"}`.
-4. Select **Enabled**, then **Save AI settings** and confirm. Current AI reviews return to manual review. New requests use the saved settings. Under **Per-agent review**, disable AI for a connection or replace the global instructions. Leave instructions blank to inherit them. Overrides expire on disconnect. A new connection with the same name inherits the global settings.
+4. Select **AI auto-review**, then **Save AI settings** and confirm. Current AI reviews return to manual review. New requests use the saved settings. Under **Per-agent review**, disable AI for a connection or replace the global instructions. Leave instructions blank to inherit them. Overrides expire on disconnect. A new connection with the same name inherits the global settings.
 5. Expand **Live review queue** to see the tool, action, purpose, risk and attempts. Manual decisions take priority. Late results cannot authorize expired requests or revoked sessions. Open **AI review history** and filter by terminal, risk level or a value such as `approve`, `reject` or `ai_error`. Expand an event for details.
 6. Timeouts, connection failures and invalid decisions trigger retries. Repeated failures pause AI review for the affected connection. Check the error, test the endpoint and use **Circuit status** to reset one or all connections. Requests already returned to manual review still require your decision.
 

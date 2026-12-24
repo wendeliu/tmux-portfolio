@@ -1,6 +1,10 @@
 [package]
 name = "tmux-portfolio"
-version = "0.5.3"
+# 2026-12-22 目的 标识 Agent 空闲期限和 S-RPC 所有权变更对应的发布版本。
+# 思路 0.5.4 标识会话生命周期更新，0.5.5 更新深色主题，0.5.6 更新浅色主题和双语截图，
+# 0.5.7 更新应用图标，0.5.8 增加 Terminal Copilot，0.5.9 支持 SSH 登录后的 Bash。
+# 使用该版本构建的桌面和后台会沿用现有的版本对比流程。
+version = "0.5.11"
 authors = ["wendeL"]
 edition = "2021"
 license = "MIT"
@@ -17,7 +21,7 @@ regex = "1"
 semver = "1"
 ring = "0.17"
 chrono = "0.4"
-rustix = { version = "1", features = ["process", "fs", "net"] }
+rustix = { version = "1", features = ["process", "fs", "net", "termios", "pty"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
 base64 = "0.22"

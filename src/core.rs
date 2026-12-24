@@ -254,6 +254,9 @@ impl Core {
         for r in db.records()? {
             let id = r.info.terminal_id.clone();
             if !Path::new(&r.info.socket).try_exists()? {
+                if r.has_copilot() {
+                    r.cleanup_recovered()?;
+                }
                 db.forget(&id)?;
                 continue;
             }
@@ -357,10 +360,14 @@ impl Core {
                 .any(|s| s.owner.as_deref() == owner && s.info().title == name),
             "ALIAS_TAKEN"
         );
-        let info = self
-            .manager
-            .create_headless(Some(root.clone()), Some(name))
-            .await?;
+        let cwd = Some(root.clone());
+        let info = if self.policy.config.ai.copilot_enabled {
+            self.manager
+                .create_headless_with_bash_rc(cwd, Some(name), crate::copilot::bash_rc()?)
+                .await?
+        } else {
+            self.manager.create_headless(cwd, Some(name)).await?
+        };
         let id = info.terminal_id.clone();
         let registered = async {
             ensure!(info.cwd == root, "WORKSPACE_CHANGED");

@@ -1785,3 +1785,211 @@ fn restart_checks_instance_and_activity_before_releasing_live_terminals() {
     assert_eq!(ack["result"]["sessions"], json!([]));
     assert!(s.child.wait().unwrap().success());
 }
+
+#[test]
+#[ignore = "requires tmux, Bash Readline and a local listener"]
+#[cfg(target_os = "linux")]
+fn terminal_copilot_readline() {
+    check_readline(false)
+}
+
+#[test]
+#[ignore = "requires tmux, two interactive Bash PTYs and a local listener"]
+#[cfg(target_os = "linux")]
+fn terminal_copilot_ssh() {
+    check_readline(true)
+}
+
+#[cfg(target_os = "linux")]
+fn check_readline(remote: bool) {
+    let mut s = Server::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let cfg = json!({"copilotEnabled":true, "apiUrl":format!("http://{}/chat",listener.local_addr().unwrap()),
+        "model":"demo","requirements":"review-only", "timeoutSec":2});
+    assert_eq!(
+        s.admin(json!({"action":"config"}))["result"]["ai"]["copilotEnabled"],
+        false
+    );
+    let saved = s.admin(json!({"action":"aiConfigure","config":cfg,"modelApiKey":"test-key"}));
+    assert_eq!(saved["result"]["status"], "saved", "{saved}");
+    s.restart();
+    let status = s.admin(json!({"action":"aiStatus"}));
+    assert_eq!(status["result"]["copilotEnabled"], true);
+    assert_eq!(status["result"]["enabled"], false);
+    let agent = Agent::new(&s);
+    let opened = agent.open_in_test_dir(&mut s, json!({"purpose":"copilot"}));
+    let id = &opened["sessionId"];
+    s.remember(id);
+    let exec = agent.approved(
+        &mut s,
+        "shell.exec",
+        json!({"purpose":"literal","command":"//bin/echo agent-$((2+2))","sessionId":id}),
+    );
+    assert_eq!(exec["status"], "approved");
+    agent.screen_containing(id, "agent-4");
+    let mut viewer = Viewer::new(&s, id, false);
+    clients(&mut s, 0, 1);
+    let mut send = |line: &str| {
+        viewer
+            .0
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap()
+    };
+    let receive = |expected: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut conn = loop {
+            if let Ok((conn, _)) = listener.accept() {
+                break conn;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no request for {expected:?}: {}",
+                agent.call("shell.capture", json!({"sessionId":id}))
+            );
+            sleep(Duration::from_millis(30));
+        };
+        conn.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+        let mut reader = BufReader::new(&mut conn);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut headers).unwrap() > 0);
+        }
+        let headers = headers.to_ascii_lowercase();
+        assert!(headers.contains("authorization: bearer test-key"));
+        let length = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let req: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            req["messages"][1],
+            json!({"role":"user","content":expected})
+        );
+        assert_eq!(req["model"], "demo");
+        for secret in [
+            "review-only",
+            "test-key",
+            "agent-4",
+            s.dir.path().to_str().unwrap(),
+        ] {
+            assert!(!req.to_string().contains(secret));
+        }
+        conn
+    };
+    let respond = |mut conn: TcpStream, command: &str| {
+        let body = json!({"choices":[{"message":{"content":command}}]}).to_string();
+        write!(
+            conn,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+    };
+    if remote {
+        // A second interactive shell with its own PTY and no inherited functions.
+        let fixture = s.dir.path().join("ssh");
+        fs::write(
+            &fixture,
+            r#"#!/bin/bash
+if [[ $1 == demo && $2 == pwd && $# == 2 ]]; then echo 'native-command'; exit; fi
+[[ $1 == -t && $2 == -p && $3 == 2222 && $4 == demo && $# == 5 ]] || exit 2
+export SHELL=/bin/bash
+exec /bin/bash --noprofile --norc -c "$5"
+"#,
+        )
+        .unwrap();
+        let profile = s.dir.path().join(".bash_profile");
+        fs::write(
+            &profile,
+            r#"source ~/.bashrc
+PS1='remote-ready> '
+"#,
+        )
+        .unwrap();
+        fs::write(
+            s.dir.path().join(".bashrc"),
+            "PROMPT_COMMAND='printf remote-profile-hook\\\\n'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
+        send("export PATH=$HOME:$PATH\rssh demo pwd\r");
+        agent.screen_containing(id, "native-command");
+        send("ssh -p 2222 demo\r");
+        agent.screen_containing(id, "remote-profile-hook");
+        agent.screen_containing(id, "remote-ready");
+    }
+    send("echo previous\recho last-$_\rfalse\recho exit-$?\r");
+    agent.screen_containing(id, "last-previous");
+    agent.screen_containing(id, "exit-1");
+    send("echo https://localhost //text\r //bin/echo leading-$((2+3))\recho 'continued\r//bin/echo'\r");
+    agent.screen_containing(id, "leading-5");
+    send("//\r");
+    sleep(Duration::from_millis(120));
+    send("查看当前目录空间占用\x01\r");
+    let conn = receive("查看当前目录空间占用");
+    agent.screen_containing(id, "Ctrl+C");
+    send("\r");
+    sleep(Duration::from_millis(100));
+    respond(conn, "du -h -d1");
+    agent.screen_containing(id, "du -h -d1");
+    send(" --help");
+    agent.screen_containing(id, "du -h -d1 --help");
+    send("\x15// edit\r");
+    respond(receive("edit"), "echo generated > mark");
+    agent.screen_containing(id, "echo generated > mark");
+    let marker = s.dir.path().join("marker");
+    assert!(!s.dir.path().join("mark").exists());
+    send("er\r");
+    for _ in 0..50 {
+        if marker.exists() {
+            break;
+        }
+        sleep(Duration::from_millis(30));
+    }
+    assert_eq!(fs::read_to_string(marker).unwrap(), "generated\n");
+    send("//invalid\r");
+    respond(receive("invalid"), "echo a\necho b");
+    agent.screen_containing(id, "AI_INVALID_COMMAND");
+    send("-kept");
+    agent.screen_containing(id, "//invalid-kept");
+    send("\x15//cancel\r");
+    let mut conn = receive("cancel");
+    send("\x03");
+    assert_eq!(conn.read(&mut [0]).unwrap(), 0);
+    send("-kept");
+    agent.screen_containing(id, "//cancel-kept");
+    send("\x15//timeout\r");
+    let _timeout = receive("timeout");
+    agent.screen_containing(id, "AI_TIMEOUT");
+    send("-kept");
+    agent.screen_containing(id, "//timeout-kept");
+    assert!(listener.accept().is_err());
+    if remote {
+        send("\x15exit\r");
+        sleep(Duration::from_millis(300));
+        send("echo local-$((7*7))\r");
+        agent.screen_containing(id, "local-49");
+        send("//local\r");
+        respond(receive("local"), "echo local-suggestion");
+        agent.screen_containing(id, "echo local-suggestion");
+    }
+    drop(viewer);
+    clients(&mut s, 0, 0);
+    let info = s.remember(id);
+    let rc =
+        std::path::Path::new(info["socket"].as_str().unwrap()).with_file_name("portfolio.bash");
+    assert!(rc.is_file());
+    s.restart();
+    let closed = s.admin(json!({"action":"close","id":id}));
+    assert_eq!(closed["result"]["ok"], true, "{closed}");
+    assert!(!rc.exists());
+}
