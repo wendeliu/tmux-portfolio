@@ -18,8 +18,8 @@ that matches the Debian package or portable archive they already have.
 
 | Starting point | How to launch |
 | --- | --- |
-| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.12_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
-| A portable archive | Extract `tmux-portfolio-0.5.12-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
+| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.13_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
+| A portable archive | Extract `tmux-portfolio-0.5.13-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
 | Source code | Install stable Rust and Cargo, then run the commands below. |
 
 ```bash
@@ -53,9 +53,18 @@ Open **Settings → AI review API → Configure API**, configure a [model endpoi
 2. At an empty prompt, type `//show disk usage in this directory` and press Enter once. Press `Ctrl+C` to cancel generation.
 3. The suggested command, for example `du -h -d1`, replaces the input with the cursor at the end. Review or edit it before pressing Enter again to execute. Cancellation, timeouts and multiline replies leave the original request editable.
 
-Only `//` at the very start of the complete input triggers Copilot. A leading space, `echo //text`, URLs and continuation lines keep their normal behavior. A bare `//` stays editable.
+Only `//` at the very start of the complete input triggers command generation. A leading space, `echo //text`, URLs and continuation lines keep their normal behavior. A bare `//` stays editable.
 
-Use Copilot at a writable interactive Bash prompt. It sends the single-line request after `//` to the configured model without attaching history, terminal output, file contents or environment variables. Keep secrets out of requests. With `custom-json`, the endpoint receives `model`, `system` and `prompt` and can return `{"command":"du -h -d1"}`. This feature uses the Bash Readline buffer interface and was tested on Linux with Bash 5.2.
+Use Copilot at a writable interactive Bash prompt. Standard mode sends the single-line request after `//` to the configured model without attaching history, terminal output, file contents or environment variables. Keep secrets out of requests. With `custom-json`, the endpoint receives `model`, `system` and `prompt` and can return `{"command":"du -h -d1"}`. This feature uses the Bash Readline buffer interface and was tested on Linux with Bash 5.2.
+
+#### Advanced Copilot
+
+Starting in 0.5.13, select **Terminal Copilot** and **Advanced Copilot** in the same settings panel and save. Advanced mode defaults to off (`ai.advancedCopilotEnabled`). With a build error still on screen, try `//suggest a diagnostic command for the error above`. Review the suggestion and press Enter again to run it.
+
+- Submitting a nonempty request captures the visible text of the current managed tmux pane, including SSH output. Other panes, scrollback and files on disk are excluded. Disabling advanced mode takes effect on the next request.
+- The local service filters credentials, masks the model key and applies global and workspace [redaction rules](#redaction) to both your request and the screen. It joins wrapped lines and retains up to 40 recent lines and 8 KiB of redacted screen text. A visible private key delimiter replaces the entire screen text with `[REDACTED]`.
+- The model receives a JSON string containing `request` and `terminalContext` as the user message. With `custom-json`, the string goes in `prompt`. The model is instructed to use terminal text only as reference material.
+- **Redaction can miss sensitive data.** Displayed file contents, hostnames and paths may reach the selected model. Check your rules first and disable advanced mode when working with sensitive material.
 
 #### Copilot over SSH
 
@@ -286,7 +295,7 @@ tmux-portfolio simulate 'pwd' --workspace .
 
 **Review scope**. AI review starts disabled. When enabled, a local model or external HTTPS service can approve or reject any pending request. This includes terminal creation and recovery, critical commands, raw mode, input, signals, file reads and writes, overwrites, recursive deletion and chunked transfers. Blocklists and policy denials take priority. Actions already allowed by policy skip review. An approved download gives the agent the original bytes. Specify permitted workspaces and files in your review instructions.
 
-**Data sent to the model**. The endpoint receives your instructions, tool name, filtered action, purpose, risk and relevant options. Terminal access requests include the workspace and alias without history. File requests include the workspace, path and options such as overwrite and recursive deletion. History is limited to this connection and terminal and excludes blocked requests. File contents and terminal output are excluded. Verify redaction rules before selecting a trusted remote provider.
+**Data sent to the model**. The endpoint receives your instructions, tool name, filtered action, purpose, risk and relevant options. Terminal access requests include the workspace and alias without history. File requests include the workspace, path and options such as overwrite and recursive deletion. History is limited to this connection and terminal and excludes blocked requests. Auto-review excludes file contents and terminal output. Verify redaction rules before selecting a trusted remote provider.
 
 **Keys and migration**. Saved credentials use AES-256-GCM. The JSON file holds `modelApiKeyEncrypted` and the private data directory holds `ai-review.key`. Enter a new key or select **Clear saved key** when changing endpoints. When no key is saved, the service can use `AI_REVIEW_API_KEY` for the endpoint configured at startup. Clear the saved key before moving your settings to another device and re-enter it there. If a missing decryption file prevents startup, remove the `modelApiKeyEncrypted` field with the service stopped, then restart and enter the key again. Existing `tmux-profolio.json` files remain active when the new filename is absent in the same directory.
 

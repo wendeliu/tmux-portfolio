@@ -150,6 +150,7 @@ fn label(field: &str, lang: Language) -> &str {
         "enabled" => lang.pick("启用", "Enabled"),
         "autoReview" => lang.pick("AI 自动审批", "AI auto-review"),
         "copilotEnabled" => "Terminal Copilot",
+        "advancedCopilotEnabled" => "Advanced Copilot",
         "reviewMode" => lang.pick("审查模式", "Review mode"),
         "directSendMode" => lang.pick("直发策略", "Raw input policy"),
         "transferReviewMode" => lang.pick("传输策略", "Transfer policy"),
@@ -422,7 +423,11 @@ impl Console {
                 lang.pick("未开启", "Disabled")
             });
             if self.ai["copilotEnabled"] == true {
-                ui.label(lang.pick("终端 Copilot 已开启", "Terminal Copilot on"));
+                ui.label(if self.ai["advancedCopilotEnabled"] == true {
+                    lang.pick("Advanced Copilot 已开启", "Advanced Copilot on")
+                } else {
+                    lang.pick("终端 Copilot 已开启", "Terminal Copilot on")
+                });
             }
             if let Some(origin) = self.ai["endpointOrigin"].as_str() {
                 let kind = if self.ai["external"] == true {
@@ -527,12 +532,39 @@ impl Console {
             }
         });
         editor(ui, "autoReview", &mut self.ai_draft["enabled"], 6, lang);
-        for field in ["copilotEnabled", "apiUrl", "model", "requestFormat"] {
+        editor(
+            ui,
+            "copilotEnabled",
+            &mut self.ai_draft["copilotEnabled"],
+            6,
+            lang,
+        );
+        let copilot = self.ai_draft["copilotEnabled"] == true;
+        ui.add_enabled_ui(copilot, |ui| {
+            editor(
+                ui,
+                "advancedCopilotEnabled",
+                &mut self.ai_draft["advancedCopilotEnabled"],
+                6,
+                lang,
+            );
+        });
+        let sharing = copilot && self.ai_draft["advancedCopilotEnabled"] == true;
+        let notice = lang.pick(
+            "Advanced Copilot 会随每次 // 需求发送当前窗格脱密后的可见内容，包括 SSH 输出，最多 40 行、8 KiB。脱密规则可能遗漏敏感信息。",
+            "Advanced Copilot sends redacted visible text from this pane with each // request, including SSH output, up to 40 lines and 8 KiB. Redaction can miss sensitive data.",
+        );
+        if sharing {
+            ui.colored_label(ui.visuals().warn_fg_color, notice);
+        } else {
+            ui.weak(notice);
+        }
+        for field in ["apiUrl", "model", "requestFormat"] {
             editor(ui, field, &mut self.ai_draft[field], 6, lang);
         }
         ui.weak(lang.pick(
-            "Copilot 独立于自动审批。在新终端输入 //需求 并回车，仅将需求发给上述模型。检查生成的命令后再回车执行。",
-            "Copilot works independently of AI review. In a new terminal, type //request and press Enter to send only the request to this model. Check the command before pressing Enter again.",
+            "Copilot 独立于自动审批。普通模式仅发送需求。在新终端输入 //需求 并回车，检查生成的命令后再回车执行。",
+            "Copilot works independently of AI review. Standard mode sends only your request. In a new terminal, enter //request and press Enter. Review the command before pressing Enter again.",
         ));
         let url = text(&self.ai_draft["apiUrl"]).trim();
         let changed_endpoint = url != self.saved_ai_url.trim();
@@ -597,7 +629,7 @@ impl Console {
                 "Using AI_REVIEW_API_KEY for the original endpoint.",
             ));
         }
-        ui.weak(lang.pick("模型会收到脱密后的操作、相关路径、用途、风险、所选历史和审核要求。文件内容和终端输出不会发送。","The model receives filtered actions, relevant paths, purposes, risks, history and instructions. File contents and terminal output are excluded."));
+        ui.weak(lang.pick("自动审批仅发送脱密后的操作、相关路径、用途、风险、所选历史和审核要求，不附带文件内容和终端输出。","Auto-review sends filtered actions, relevant paths, purposes, risks, history and instructions. It excludes file contents and terminal output."));
         ui.collapsing(
             lang.pick(
                 "审核要求、超时与重试",

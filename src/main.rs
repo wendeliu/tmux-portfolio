@@ -416,6 +416,11 @@ fn main() -> Result<()> {
             );
             if policy.config.ai.copilot_enabled {
                 println!("Terminal Copilot 已开启，新终端中 // 后的需求将发送到此接口");
+                if policy.config.ai.advanced_copilot_enabled {
+                    println!(
+                        "Advanced Copilot 将同时发送当前窗格脱密后的可见内容，最多 40 行、8 KiB"
+                    );
+                }
             }
             if check {
                 println!("配置校验通过");

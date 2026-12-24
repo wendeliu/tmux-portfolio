@@ -3409,8 +3409,8 @@ dependencies = [
 [[package]]
 name = "tmux-portfolio"
 # 2026-12-22 目的 让锁定构建使用与清单相同的项目版本。
-# 思路 同步此 tmux-portfolio 包条目到 0.5.12，现有依赖的锁定记录可继续用于构建。
-version = "0.5.12"
+# 思路 同步此 tmux-portfolio 包条目到 0.5.13，现有依赖的锁定记录可继续用于构建。
+version = "0.5.13"
 dependencies = [
  "anyhow",
  "axum",

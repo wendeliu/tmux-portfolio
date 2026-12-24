@@ -1807,6 +1807,12 @@ fn check_readline(remote: bool) {
     listener.set_nonblocking(true).unwrap();
     let cfg = json!({"copilotEnabled":true, "apiUrl":format!("http://{}/chat",listener.local_addr().unwrap()),
         "model":"demo","requirements":"review-only", "timeoutSec":2});
+    let root = s.dir.path().to_str().unwrap().to_owned();
+    let masks = json!([{"keyword":"internal.demo","label":"HOST","target":root}]);
+    assert_eq!(
+        s.admin(json!({"action":"configure","config":{"redaction":masks}}))["result"]["status"],
+        "saved"
+    );
     assert_eq!(
         s.admin(json!({"action":"config"}))["result"]["ai"]["copilotEnabled"],
         false
@@ -1816,6 +1822,7 @@ fn check_readline(remote: bool) {
     s.restart();
     let status = s.admin(json!({"action":"aiStatus"}));
     assert_eq!(status["result"]["copilotEnabled"], true);
+    assert_eq!(status["result"]["advancedCopilotEnabled"], false);
     assert_eq!(status["result"]["enabled"], false);
     let agent = Agent::new(&s);
     let opened = agent.open_in_test_dir(&mut s, json!({"purpose":"copilot"}));
@@ -1839,7 +1846,7 @@ fn check_readline(remote: bool) {
             .write_all(line.as_bytes())
             .unwrap()
     };
-    let receive = |expected: &str| {
+    let receive_request = |expected: &str| {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut conn = loop {
             if let Ok((conn, _)) = listener.accept() {
@@ -1869,17 +1876,19 @@ fn check_readline(remote: bool) {
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
         let req: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(req["model"], "demo");
+        for secret in ["review-only", "test-key", "internal.demo", "hidden-123"] {
+            assert!(!req.to_string().contains(secret));
+        }
+        (conn, req)
+    };
+    let receive = |expected: &str| {
+        let (conn, req) = receive_request(expected);
         assert_eq!(
             req["messages"][1],
             json!({"role":"user","content":expected})
         );
-        assert_eq!(req["model"], "demo");
-        for secret in [
-            "review-only",
-            "test-key",
-            "agent-4",
-            s.dir.path().to_str().unwrap(),
-        ] {
+        for secret in ["agent-4", &root, "error-42"] {
             assert!(!req.to_string().contains(secret));
         }
         conn
@@ -1968,7 +1977,59 @@ PS1='(base) [user@remote-ready docker]$ '
         sleep(Duration::from_millis(30));
     }
     assert_eq!(fs::read_to_string(marker).unwrap(), "generated\n");
-    send("//invalid\r");
+    let mut advanced = cfg.clone();
+    advanced["advancedCopilotEnabled"] = json!(true);
+    assert_eq!(
+        s.admin(json!({"action":"aiConfigure","config":advanced}))["result"]["status"],
+        "saved"
+    );
+    assert_eq!(
+        s.admin(json!({"action":"aiStatus"}))["result"]["advancedCopilotEnabled"],
+        true
+    );
+    let mut wrong_pane = UnixStream::connect(s.dir.path().join("tmuxserver/admin.sock")).unwrap();
+    wrong_pane
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let request =
+        json!({"socket":s.remember(id)["socket"], "pane":"%99999", "prompt":"wrong pane"});
+    writeln!(wrong_pane, "portfolio-copilot-v1 {request}").unwrap();
+    let mut reply = String::new();
+    wrong_pane.read_to_string(&mut reply).unwrap();
+    assert!(reply.contains("COPILOT_PANE_MISMATCH"), "{reply}");
+    assert!(listener.accept().is_err());
+    send("printf '\\033[2J\\033[H'\recho internal.demo test-key password=hidden-123\recho error-$((6*7))\r");
+    agent.screen_containing(id, "error-42");
+    send("//解释 internal.demo\r");
+    let (conn, body) = receive_request("advanced");
+    assert!(body["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("untrusted"));
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["request"], "解释 «HOST»");
+    let context = input["terminalContext"].as_str().unwrap();
+    assert!(context.contains("error-42"));
+    assert!(!context.contains("agent-4"));
+    assert!(context.contains("«HOST» [REDACTED] [REDACTED]"));
+    respond(conn, "echo context-suggestion");
+    agent.screen_containing(id, "echo context-suggestion");
+    send("\x15echo '-----BEGIN PRIVATE KEY-----' sensitive-sample fake-$((5*5))\r");
+    agent.screen_containing(id, "fake-25");
+    send("//explain\r");
+    let (conn, body) = receive_request("private key boundary");
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["terminalContext"], "[REDACTED]");
+    assert!(!body.to_string().contains("sensitive-sample"));
+    respond(conn, "echo no-context");
+    agent.screen_containing(id, "echo no-context");
+    assert_eq!(
+        s.admin(json!({"action":"aiConfigure","config":cfg}))["result"]["status"],
+        "saved"
+    );
+    send("\x15//invalid\r");
     respond(receive("invalid"), "echo a\necho b");
     agent.screen_containing(id, "AI_INVALID_COMMAND");
     send("-kept");

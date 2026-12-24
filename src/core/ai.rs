@@ -131,7 +131,7 @@ impl Core {
         self.requests.get(&entry.id).is_some_and(Request::pending)
     }
 
-    fn review_text(&self, root: &str, value: &str) -> String {
+    pub(crate) fn review_text(&self, root: &str, value: &str) -> String {
         let key = self.review_key();
         self.policy.output(root, &reviewer::redact_key(value, key))
     }
@@ -272,6 +272,7 @@ impl Core {
         let (origin, external) = reviewer::destination(&self.policy.config.ai.api_url)?;
         Ok(
             json!({"enabled":self.policy.config.ai.enabled,"copilotEnabled":self.policy.config.ai.copilot_enabled,"agents":agents,
+            "advancedCopilotEnabled":self.policy.config.ai.advanced_copilot_enabled,
             "endpointOrigin":reviewer::redact_key(&origin,self.review_key()),"external":external,
             "usingEnvironmentKey":self.settings.model_api_key.is_empty() && !self.review_key().is_empty(),
             "credentialConfigured":!self.settings.model_api_key.is_empty(),

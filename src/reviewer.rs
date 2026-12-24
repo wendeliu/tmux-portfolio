@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct AiConfig {
     pub enabled: bool,
     pub copilot_enabled: bool,
+    pub advanced_copilot_enabled: bool,
     pub api_url: String,
     pub request_format: String,
     pub model: String,
@@ -23,6 +24,7 @@ impl Default for AiConfig {
         Self {
             enabled: false,
             copilot_enabled: false,
+            advanced_copilot_enabled: false,
             api_url: "http://127.0.0.1:11434/v1/chat/completions".into(),
             request_format: "openai-chat".into(),
             model: "local".into(),
