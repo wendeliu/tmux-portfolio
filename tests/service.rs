@@ -1901,30 +1901,42 @@ fn check_readline(remote: bool) {
             &fixture,
             r#"#!/bin/bash
 if [[ $1 == demo && $2 == pwd && $# == 2 ]]; then echo 'native-command'; exit; fi
-[[ $1 == -t && $2 == -p && $3 == 2222 && $4 == demo && $# == 5 ]] || exit 2
-export SHELL=/bin/bash
-exec /bin/bash --noprofile --norc -c "$5"
-"#,
-        )
-        .unwrap();
-        let profile = s.dir.path().join(".bash_profile");
-        fs::write(
-            &profile,
-            r#"source ~/.bashrc
-PS1='remote-ready> '
+[[ $1 == -p && $2 == 2222 && $3 == demo && $# == 3 ]] || exit 2
+saved=$(stty -g)
+stty raw -echo
+: > "$HOME/ssh-input"
+printf '\033[?2004h(base) [user@wire-test docker]$ '
+dd bs=1 count=17 status=none >> "$HOME/ssh-input"
+stty "$saved"
+printf '\n'
+exec /bin/bash --noprofile --rcfile "$HOME/.bashrc" -i
 "#,
         )
         .unwrap();
         fs::write(
             s.dir.path().join(".bashrc"),
-            "PROMPT_COMMAND='printf remote-profile-hook\\\\n'\n",
+            r#"PROMPT_COMMAND='printf remote-profile-hook\\n'
+PS1='(base) [user@remote-ready docker]$ '
+"#,
         )
         .unwrap();
         fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
         send("export PATH=$HOME:$PATH\rssh demo pwd\r");
         agent.screen_containing(id, "native-command");
         send("ssh -p 2222 demo\r");
+        agent.screen_containing(id, "wire-test");
+        send("\x1b[200~//查找目录下的starvla权重\x1b[201~\r");
+        let conn = receive("查找目录下的starvla权重");
+        let wire = s.dir.path().join("ssh-input");
+        assert!(fs::read(&wire).unwrap().is_empty());
+        respond(conn, "printf unconfirmed");
+        agent.screen_containing(id, "printf unconfirmed");
+        send("\x17confirmed");
+        agent.screen_containing(id, "printf confirmed");
+        assert!(fs::read(&wire).unwrap().is_empty());
+        send("\r");
         agent.screen_containing(id, "remote-profile-hook");
+        assert_eq!(fs::read(wire).unwrap(), b"printf confirmed\r");
         agent.screen_containing(id, "remote-ready");
     }
     send("echo previous\recho last-$_\rfalse\recho exit-$?\r");

@@ -20,8 +20,8 @@
 
 | 来源 | 如何运行 |
 | --- | --- |
-| 已取得 Debian 包 | 在包所在目录运行 `sudo apt install ./tmux-portfolio_0.5.11_amd64.deb`，然后从应用菜单打开 **tmux portfolio** |
-| 已取得便携包 | 把 `tmux-portfolio-0.5.11-linux-x86_64.tar.gz` 解压到自己的可写目录，运行 `./bin/tmux-portfolio` |
+| 已取得 Debian 包 | 在包所在目录运行 `sudo apt install ./tmux-portfolio_0.5.12_amd64.deb`，然后从应用菜单打开 **tmux portfolio** |
+| 已取得便携包 | 把 `tmux-portfolio-0.5.12-linux-x86_64.tar.gz` 解压到自己的可写目录，运行 `./bin/tmux-portfolio` |
 | 源码 | 准备稳定版 Rust 和 Cargo，在 Ubuntu 上执行下列命令 |
 
 ```bash
@@ -59,11 +59,11 @@ cargo build --locked --release
 
 #### SSH 登录后使用 Copilot
 
-使用 0.5.9 或更新版本的后台，开启 Copilot 后**新建终端**，再用 `ssh user@host` 或 `ssh -p 2222 user@host` 登录。旧会话需要重新建立。远端 Bash 提示符出现后，输入 `//查看当前目录空间占用` 并回车。检查回填的命令，按第二次回车才会在远端执行。
+使用 0.5.12 或更新版本的后台，开启 Copilot 后**新建终端**，用 `ssh user@host` 或 `ssh -p 2222 user@host` 正常登录。等远端主提示符出现，在空行开头输入 `//查看当前目录空间占用`。看到本机的 `Copilot>` 后按回车生成命令。检查或编辑建议，再按一次回车把确认后的命令交给 SSH。
 
-- 仅支持直接登录的交互式 Bash。远端需要 Bash 4 以上版本、Readline、`base64 -d` 和 `tr`。自 0.5.11 起，会话先加载 Bash 登录配置，再安装绑定，并保留已有提示符钩子。再次进入其他 Shell 或远端 tmux 不会自动继承它。
-- 程序通过 SSH 的远程命令在本次登录中加载临时绑定，不写远端启动文件。需求和建议经过当前 SSH 连接，模型调用和密钥留在本机一侧。只在可信主机上使用。
-- `ssh host 命令`、`ssh -T`、`ssh -N` 和重定向输入继续使用原生 SSH。若目标已配置 `RemoteCommand` 或禁止远程命令，可用 `command ssh user@host` 跳过绑定。
+- 0.5.9 至 0.5.11 使用远端 Bash 绑定。自 0.5.12 起，程序保留 SSH 的原始参数，由本机 Bash Readline 编辑需求和建议，通过本机伪终端转发确认后的命令。无需在远端加载脚本或安装工具。模型调用由本机后台发起。
+- 程序通过终端输出识别常见主提示符（如 `$ `、`# ` 和 `% `）。自定义提示符、全屏程序或已开始编辑的行可能无法触发。**如果没有出现 `Copilot>`，输入会直接发往 SSH**，请按 Ctrl+C 取消，避免将需求作为远端命令执行。
+- `ssh host 命令`、`ssh -T`、`ssh -N` 和重定向输入继续使用原生 SSH。可用 `command ssh user@host` 跳过本机转发。
 
 ### 只用命令行
 

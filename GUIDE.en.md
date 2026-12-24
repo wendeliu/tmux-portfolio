@@ -18,8 +18,8 @@ that matches the Debian package or portable archive they already have.
 
 | Starting point | How to launch |
 | --- | --- |
-| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.11_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
-| A portable archive | Extract `tmux-portfolio-0.5.11-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
+| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.12_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
+| A portable archive | Extract `tmux-portfolio-0.5.12-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
 | Source code | Install stable Rust and Cargo, then run the commands below. |
 
 ```bash
@@ -59,11 +59,11 @@ Use Copilot at a writable interactive Bash prompt. It sends the single-line requ
 
 #### Copilot over SSH
 
-With service version 0.5.9 or later, enable Copilot and **create a new terminal**. Connect with `ssh user@host` or `ssh -p 2222 user@host`. Existing sessions need a fresh start. At the remote Bash prompt, type `//show disk usage in this directory` and press Enter. Review the suggestion before pressing Enter again to run it remotely.
+With service version 0.5.12 or later, enable Copilot and **create a new terminal**. Connect with `ssh user@host` or `ssh -p 2222 user@host`. At a fresh remote prompt, type `//show disk usage in this directory`. When the local `Copilot>` prompt appears, press Enter to generate a command. Review or edit it and press Enter again to send the confirmed command to SSH.
 
-- Direct interactive Bash logins require Bash 4 or later, Readline, `base64 -d` and `tr` on the remote host. In 0.5.11, the session loads the Bash profile before installing the binding and keeps existing prompt hooks. Nested shells and remote tmux sessions do not inherit the binding automatically.
-- The SSH remote command sets up a temporary binding for this login without writing startup files. The request and suggestion travel over the current SSH connection. The local service calls the model and retains the key. Use this feature only with trusted hosts.
-- `ssh host command`, `ssh -T`, `ssh -N` and redirected input keep native SSH behavior. For hosts with a configured `RemoteCommand` or restrictions on remote commands, use `command ssh user@host` to skip the binding.
+- Versions 0.5.9 through 0.5.11 used a remote Bash binding. Starting with 0.5.12, the SSH client receives its original arguments. Local Bash Readline handles the request and suggestion, and a local PTY forwards the confirmed command. The local service calls the model. No remote scripts or additional remote tools are required.
+- The relay recognizes common primary prompts such as `$ `, `# ` and `% ` from terminal output. Custom prompts, full-screen programs and lines already being edited may prevent detection. **If you do not see `Copilot>`, input goes directly to SSH.** Press Ctrl+C to cancel before submitting the request as a remote command.
+- `ssh host command`, `ssh -T`, `ssh -N` and redirected input keep native SSH behavior. Use `command ssh user@host` to bypass the local relay.
 
 ### Headless operation
 

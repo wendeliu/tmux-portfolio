@@ -4,7 +4,7 @@ name = "tmux-portfolio"
 # 思路 0.5.4 标识会话生命周期更新，0.5.5 更新深色主题，0.5.6 更新浅色主题和双语截图，
 # 0.5.7 更新应用图标，0.5.8 增加 Terminal Copilot，0.5.9 支持 SSH 登录后的 Bash。
 # 使用该版本构建的桌面和后台会沿用现有的版本对比流程。
-version = "0.5.11"
+version = "0.5.12"
 authors = ["wendeL"]
 edition = "2021"
 license = "MIT"

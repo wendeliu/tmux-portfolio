@@ -1,10 +1,3 @@
-if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then
-    PROMPT_COMMAND+=('unset __portfolio_continuation')
-else
-    PROMPT_COMMAND+=$'\nunset __portfolio_continuation'
-fi
-PS2='${__portfolio_continuation=}'"${PS2-> }"
-
 __portfolio_enter() {
     # Readline expands Enter into a dispatcher followed by a second key.
     # Only ordinary input may dispatch that key to accept-line.
