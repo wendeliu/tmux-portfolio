@@ -32,27 +32,27 @@ impl Theme {
     pub(super) fn colors(self) -> Palette {
         match self {
             Self::Dark => Palette {
-                bg: rgb(0x10171f),
-                side: rgb(0x151f2a),
-                card: rgb(0x192530),
-                line: rgb(0x334352),
-                ink: rgb(0xeaf1f7),
-                muted: rgb(0x9bb0c0),
-                accent: rgb(0x6be1c1),
-                tint: rgb(0x1d413f),
-                primary: rgb(0x6be1c1),
+                bg: rgb(0x14161b),
+                side: rgb(0x191c23),
+                card: rgb(0x1e222b),
+                line: rgb(0x3a4352),
+                ink: rgb(0xeceff5),
+                muted: rgb(0xa5afbf),
+                accent: rgb(0xb2c4e3),
+                tint: rgb(0x2c374a),
+                primary: rgb(0xa4b8d8),
                 radius: 10,
             },
             Self::Light => Palette {
-                bg: rgb(0xf3f7fa),
+                bg: rgb(0xf8f5f5),
                 side: C::WHITE,
                 card: C::WHITE,
-                line: rgb(0xd6e1e9),
-                ink: rgb(0x172e43),
-                muted: rgb(0x536c81),
-                accent: rgb(0x006f66),
-                tint: rgb(0xd8f4ed),
-                primary: rgb(0x00796d),
+                line: rgb(0xe4d9dc),
+                ink: rgb(0x30252a),
+                muted: rgb(0x68565e),
+                accent: rgb(0x9c2636),
+                tint: rgb(0xf8e4e7),
+                primary: rgb(0xb42338),
                 radius: 10,
             },
             Self::Xp => Palette {
@@ -95,7 +95,7 @@ impl Theme {
         v.window_stroke = edge;
         v.window_corner_radius = p.radius.into();
         v.menu_corner_radius = p.radius.into();
-        v.extreme_bg_color = if dark { rgb(0x101922) } else { C::WHITE };
+        v.extreme_bg_color = if dark { p.bg } else { C::WHITE };
         v.code_bg_color = p.tint;
         v.faint_bg_color = p.bg;
         v.selection.bg_fill = p.tint;
@@ -120,7 +120,7 @@ impl Theme {
         }
         w.noninteractive.bg_fill = p.card;
         w.inactive.weak_bg_fill = match self {
-            Self::Dark => rgb(0x223140),
+            Self::Dark => rgb(0x282e3b),
             Self::Xp => rgb(0xfaf9f3),
             _ => C::WHITE,
         };

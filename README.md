@@ -18,7 +18,7 @@
 
 打开「我的终端」，就能看到个人终端和 Agent 终端各自的工作区、归属和连接人数。你可以从这里新建、连接、只读旁观或结束会话。日常开发可以直接使用 GUI，命令输入和交互仍在熟悉的系统终端里完成。
 
-![我的终端集中显示会话、工作区和连接操作](preview/dark.png)
+![我的终端集中显示会话、工作区和连接操作](preview/light-zh.png)
 
 例如，你可以在一个终端运行开发服务器，在另一个终端让 Agent 跑测试。点击「只读旁观」查看测试进度。遇到交互菜单时，点击「连接」接管输入。完成选择后按 `Ctrl+b`，再按 `d` 分离，Agent 就能在原会话中继续工作。
 
@@ -99,9 +99,7 @@ Agent 可以在申请终端前调用 `relay.help`。传 `{}` 查看全部 24 个
 
 ### 界面语言、外观与文档
 
-打开左下角的[设置](preview/settings.png)，在「外观」旁的「语言 / Language」选择「简体中文」或「English」。界面和「复制提示词」会立即切换语言。点击下方缩略图即可切换主题。程序会分别记住语言和主题。
-
-[深色](preview/dark.png) · [浅色](preview/light.png) · [复古 XP](preview/xp.png) · [macOS](preview/mac.png)
+打开左下角的「设置」，在「外观」中选择「简体中文」或「English」。界面和「复制提示词」会立即切换语言。点击主题缩略图可切换深色、浅色、复古 XP 或 macOS。程序会分别记住语言和主题。 [设置截图](preview/settings.png)
 
 [完整使用指南](GUIDE.zh-CN.md) · [Agent MCP 指南](MCP.md) · [内置 Skill](skills/tmux-portfolio/SKILL.md) · [命令行与构建](#cli-and-build)
 
@@ -196,9 +194,7 @@ Agents can call `relay.help` before requesting a terminal. Pass `{}` for all 24 
 
 ### Language, appearance and guides
 
-Select **简体中文** or **English** next to **语言 / Language** under [Settings → Appearance](preview/settings-en.png). The interface and **Copy prompt** text switch immediately. Choose a theme from the thumbnails below. The app remembers both preferences across restarts.
-
-[Dark](preview/dark.png) · [Light](preview/light.png) · [Retro XP](preview/xp.png) · [macOS](preview/mac.png)
+Select **简体中文** or **English** under **Settings → Appearance**. The interface and **Copy prompt** text switch immediately. Click a thumbnail to switch to **Dark**, **Light**, **Retro XP** or **macOS**. The app remembers both preferences across restarts. [Settings screenshot](preview/settings-en.png)
 
 [Illustrated English guide](GUIDE.en.md) · [中文图文教程](GUIDE.zh-CN.md) · [MCP guide in Chinese](MCP.md) · [Bundled skill](skills/tmux-portfolio/SKILL.md)
 
@@ -230,6 +226,19 @@ cargo test --locked --test desktop -- --ignored
 默认生成 `target/release/tmux-portfolio`。使用本地依赖缓存离线编译时，运行 `./build-release.sh --offline`。
 
 The default output is `target/release/tmux-portfolio`. Run `./build-release.sh --offline` to build from the local dependency cache.
+
+<!--
+2026-12-22 目的 将单独生成 Debian 包的用法加入构建指南。
+思路 说明新参数读取已纳入项目的 Cargo 缓存，并给出单包与独立校验文件的输出位置。
+-->
+
+在 Linux x86-64 上，先把经授权的锁定依赖准备到项目内的 `target/release-cargo`，或用 `CARGO_HOME` 指定另一处项目内缓存。运行下列命令单独生成 Debian 包。需要带 `x86_64-unknown-linux-gnu` 目标的 Rust 工具链和 `dpkg-deb`。包和对应的 `.deb.sha256` 文件写入 `release/`。运行包内服务需要 glibc 2.39 或更高版本、Bash、tmux 3.4 或更高版本，以及 UTF-8 区域设置。
+
+On Linux x86-64, prepare the approved locked dependencies in the project's `target/release-cargo` or set `CARGO_HOME` to another cache under the project root. Use the command below to build the Debian package. It requires the Rust `x86_64-unknown-linux-gnu` target and `dpkg-deb`. The package and its `.deb.sha256` file are written to `release/`. Running the packaged service requires glibc 2.39 or newer, Bash, tmux 3.4 or newer, and a UTF-8 locale.
+
+```bash
+./build-release.sh --deb
+```
 
 桌面测试使用 Xvfb、xwininfo、dbus-run-session 和 GNOME Terminal。打包工具使用本机 Cargo 缓存、tar 和 dpkg-deb，在 `release/` 生成便携包、Debian 包和校验和。
 

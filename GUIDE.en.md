@@ -2,7 +2,7 @@
 
 **[简体中文](GUIDE.zh-CN.md)** · [Project overview](README.md) · [Bundled Skill](skills/tmux-portfolio/SKILL.md)
 
-Start a personal terminal, let an agent request its own `build` session, approve one `pwd` command and check the result in the audit history. The screenshots show the English interface in the Light theme with fictional paths, clients, IDs and records. Substitute your own directory and the IDs returned by your service.
+Start a personal terminal, let an agent request its own `build` session, approve one `pwd` command and check the result in the audit history. The screenshots show the English interface in the Light theme with demo paths, clients, IDs and records. Substitute your own directory and the IDs returned by your service.
 
 [Installation](#installation) · [First terminal](#first-terminal) · [Settings](#settings) · [Connect an agent](#connect-an-agent) · [First approval](#walkthrough) · [MCP tools](#mcp-tools) · [File transfers](#file-transfers) · [Redaction](#redaction) · [Policies](#policies) · [AI review](#ai-review) · [History](#history) · [Troubleshooting](#troubleshooting)
 
@@ -30,14 +30,14 @@ CLI examples assume `tmux-portfolio` is on your PATH. After building from source
 
 ## First terminal
 
-1. Create a practice directory with `mkdir -p "$HOME/portfolio-demo"`. Open **Terminals → Browse** and select it. The screenshots use `/work/demo` as an example.
+1. Create a practice directory with `mkdir -p "$HOME/portfolio-demo"`. Open **Terminals → Browse** and select it.
 2. Click **New & connect**. A system terminal opens. Run `pwd` to check the working directory and then `export DEMO=ready`.
 3. Press `Ctrl+b`, release both keys and press `d` to detach. On the same terminal card, click **Connect**. Run `echo "$DEMO"`. If it prints `ready`, you have rejoined the same Bash session.
 4. Detach to leave jobs running. Running `exit` or confirming **End session** ends that session and its jobs.
 
 ![The personal dev-server session and the agent-owned build session have different controls](preview/light.png)
 
-The first card belongs to you. The second belongs to an agent and has a **Revoke** button. Each card shows the workspace and how many writers and viewers are attached. Click the terminal ID to copy it. The service uses private tmux instances. Use the GUI or `tmux-portfolio connect` to reach them.
+The `dev-server` card belongs to you. The `build` card belongs to an agent and has a **Revoke** button. Each card shows the workspace and how many writers and viewers are attached. Click the terminal ID to copy it. The service uses private tmux instances. Use the GUI or `tmux-portfolio connect` to reach them.
 
 ### Headless operation
 
@@ -61,7 +61,7 @@ Review, close and stop require an interactive terminal. Read the prompt and ente
 
 - **Background service** shows the desktop, service and admin protocol versions. Click **Restart background service** to review the terminal and agent counts before confirming.
 - **Agent connection** contains **Install Skill**, **Copy prompt** and **Copy MCP URL**. The copied prompt uses the current language and endpoint. Copy it again after changing the port.
-- **Appearance** offers [Dark](preview/dark.png), [Light](preview/light.png), [Retro XP](preview/xp.png) and [macOS](preview/mac.png). The language and theme change immediately. Terminal colors, command text, file paths and saved rule values stay as they are.
+- **Appearance** offers **Dark**, **Light**, **Retro XP** and **macOS**. The language and theme change immediately. Terminal colors, command text, file paths and saved rule values stay as they are.
 - **AI review API** lets you test a model, customize review by connection and monitor pending work. See [AI review](#ai-review).
 - **Settings file** shows the actual file used by the running service. The CLI reports the same path in `status` under `configPath`.
 
@@ -226,7 +226,7 @@ Preview runs enabled draft rules in the window without executing a command, cont
 
 ## Policies
 
-![The Service tab shows saved-policy simulation, review settings, quotas and controls for saving drafts](preview/policy-en.png)
+![The Service tab shows saved-policy simulation, review settings and controls for saving drafts](preview/policy-en.png)
 
 Type `pwd` into **Simulate saved policy** and click **Evaluate only**. Inspect `decision`, `level` and `reasons`. The simulator checks the last saved policy. Redaction preview uses the draft.
 

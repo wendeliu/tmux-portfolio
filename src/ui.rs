@@ -35,8 +35,12 @@ pub fn run(
 ) -> eframe::Result<()> {
     let appearance: Appearance =
         serde_json::from_value(state["appearance"].clone()).unwrap_or_default();
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/tmux-portfolio.png"))
+        .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id(env!("CARGO_PKG_NAME"))
+            .with_icon(icon)
             .with_inner_size([1040., 720.])
             .with_min_inner_size([740., 480.]),
         ..Default::default()
