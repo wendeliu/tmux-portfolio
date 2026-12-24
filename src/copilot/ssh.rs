@@ -203,8 +203,15 @@ async fn edit(
         Ok::<_, anyhow::Error>(())
     };
     let (_, result) = tokio::try_join!(pump, async { Ok(editor.wait_with_output().await?) })?;
+    // The local Readline chat binding consumed the question. Keep the
+    // original SSH prompt armed without sending it even an empty Enter.
+    if result.status.code() == Some(42) {
+        output.write_all(b"\r\x1b[K")?;
+        return Ok(Vec::new());
+    }
     if !result.status.success()
         || result.stdout.starts_with(b"//")
+        || result.stdout.starts_with(b"??")
         || result.stdout.iter().any(u8::is_ascii_control)
     {
         return Ok(vec![3]);

@@ -202,6 +202,7 @@ pub struct Session {
     pub clients: Clients,
     pub recovered: bool,
     pub stream: Option<Stream>,
+    pub chat: crate::copilot::chat::Slot,
 }
 impl Session {
     pub fn new(record: Record, owner: Option<String>, recovered: bool) -> Self {
@@ -215,6 +216,7 @@ impl Session {
             clients: Clients::default(),
             recovered,
             stream: None,
+            chat: Default::default(),
         }
     }
     pub fn info(&self) -> &ManagedTerminalInfo {

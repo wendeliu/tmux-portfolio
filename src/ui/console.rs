@@ -551,8 +551,8 @@ impl Console {
         });
         let sharing = copilot && self.ai_draft["advancedCopilotEnabled"] == true;
         let notice = lang.pick(
-            "Advanced Copilot 会随每次 // 需求发送当前窗格脱密后的可见内容，包括 SSH 输出，最多 40 行、8 KiB。脱密规则可能遗漏敏感信息。",
-            "Advanced Copilot sends redacted visible text from this pane with each // request, including SSH output, up to 40 lines and 8 KiB. Redaction can miss sensitive data.",
+            "Advanced Copilot 会随命令生成和边栏提问发送主窗格脱密后的可见内容，包括 SSH 输出，最多 40 行、8 KiB。脱密规则可能遗漏敏感信息。",
+            "Advanced Copilot sends redacted visible text from the main pane with each command request and chat question, including SSH output, up to 40 lines and 8 KiB. Redaction can miss sensitive data.",
         );
         if sharing {
             ui.colored_label(ui.visuals().warn_fg_color, notice);
@@ -563,8 +563,8 @@ impl Console {
             editor(ui, field, &mut self.ai_draft[field], 6, lang);
         }
         ui.weak(lang.pick(
-            "Copilot 独立于自动审批。普通模式仅发送需求。在新终端输入 //需求 并回车，检查生成的命令后再回车执行。",
-            "Copilot works independently of AI review. Standard mode sends only your request. In a new terminal, enter //request and press Enter. Review the command before pressing Enter again.",
+            "Copilot 独立于自动审批。新终端中用 //需求 生成待确认的命令，用 ??问题 提问并保留焦点，单独输入 ?? 切换焦点。追问时会附带最近 6 轮对话。",
+            "Copilot works independently of AI review. In a new terminal, use //request to draft a command or ??question to ask without moving focus. Enter ?? alone to switch panes. Follow-ups include up to six recent turns.",
         ));
         let url = text(&self.ai_draft["apiUrl"]).trim();
         let changed_endpoint = url != self.saved_ai_url.trim();

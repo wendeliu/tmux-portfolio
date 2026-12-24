@@ -1,6 +1,6 @@
 //! Passive prompt detection. SSH carries no information about the remote
 //! Readline buffer. Only arm on a fresh, recognizable primary prompt.
-const TRIGGERS: [&[u8]; 2] = [b"//", b"\x1b[200~//"];
+const TRIGGERS: [&[u8]; 4] = [b"//", b"??", b"\x1b[200~//", b"\x1b[200~??"];
 
 #[derive(Default)]
 pub(super) struct Prompt {
@@ -154,6 +154,11 @@ mod tests {
             ("Password: ", "//password\r"),
             ("\x1b[?2004h> ", "//continued\r"),
             ("$ ", " //path\r"),
+            ("$ ", " ??path\r"),
+            ("$ ", "echo ??query\r"),
+            ("$ ", "?abc\r"),
+            ("Password: ", "??password\r"),
+            ("> ", "??continued\r"),
             ("$ ", "echo https://url\r"),
             ("$ ", "/usr/bin/env\r"),
             ("$ ", "\x1b[A//text\r"),

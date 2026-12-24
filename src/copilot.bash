@@ -5,7 +5,11 @@ if (( BASH_VERSINFO[0] < 4 )); then
     return
 fi
 __portfolio_generate() {
-    @PORTFOLIO@ copilot <<< "$1"
+    @PORTFOLIO@ copilot "${@:2}" <<< "$1"
+}
+__portfolio_chat_done() {
+    READLINE_LINE=
+    READLINE_POINT=0
 }
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then
     PROMPT_COMMAND+=('unset __portfolio_continuation')

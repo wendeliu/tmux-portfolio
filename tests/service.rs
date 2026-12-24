@@ -1934,6 +1934,87 @@ PS1='(base) [user@remote-ready docker]$ '
         agent.screen_containing(id, "native-command");
         send("ssh -p 2222 demo\r");
         agent.screen_containing(id, "wire-test");
+    }
+    let info = s.remember(id);
+    let tmux_wait = |args: &[&str], expected: &str| {
+        for _ in 0..100 {
+            let output = Command::new(managed_tmux_program())
+                .args(["-N", "-S", info["socket"].as_str().unwrap()])
+                .args(args)
+                .output()
+                .unwrap();
+            if output.status.success() && String::from_utf8_lossy(&output.stdout).contains(expected)
+            {
+                return;
+            }
+            sleep(Duration::from_millis(30));
+        }
+        panic!("tmux {args:?} did not show {expected}");
+    };
+    let active = ["display-message", "-p", "#{pane_id}:#{window_panes}"];
+    let sidebar = ["capture-pane", "-p", "-J", "-t", "%1"];
+    send("?");
+    sleep(Duration::from_millis(60));
+    send("?解释这个命令\r");
+    let (conn, body) = receive_request("chat");
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input, json!({"request":"解释这个命令","history":[]}));
+    respond(conn, "第一行\necho discussion > accidental");
+    tmux_wait(&sidebar, "echo discussion > accidental");
+    tmux_wait(&active, "%0:2");
+    send("??\r");
+    tmux_wait(&active, "%1:2");
+    send("??继续解释\r");
+    let (conn, body) = receive_request("follow-up");
+    tmux_wait(&active, "%1:2");
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["request"], "继续解释");
+    assert_eq!(input["history"][0]["question"], "解释这个命令");
+    assert_eq!(
+        input["history"][0]["answer"],
+        "第一行\necho discussion > accidental"
+    );
+    // A bare ?? must work while the HTTP response is still pending.
+    send("??\r");
+    tmux_wait(&active, "%0:2");
+    respond(conn, "second-answer");
+    tmux_wait(&sidebar, "second-answer");
+    tmux_wait(&active, "%0:2");
+    send("??再举个例子\r");
+    let (conn, body) = receive_request("main follow-up");
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["request"], "再举个例子");
+    assert_eq!(input["history"].as_array().unwrap().len(), 2);
+    respond(conn, "third-answer");
+    tmux_wait(&sidebar, "third-answer");
+    tmux_wait(&active, "%0:2");
+    send("??\r");
+    tmux_wait(&active, "%1:2");
+    send("直接追问\r");
+    let (conn, body) = receive_request("sidebar follow-up");
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(input["request"], "直接追问");
+    respond(conn, "fourth-answer");
+    tmux_wait(&sidebar, "fourth-answer");
+    tmux_wait(&active, "%1:2");
+    send("/back\r");
+    tmux_wait(&active, "%0:2");
+    send("??/close\r");
+    tmux_wait(&active, "%0:1");
+    send("??\r");
+    tmux_wait(&active, "%2:2");
+    send("??\r");
+    tmux_wait(&active, "%0:2");
+    send("??/close\r");
+    tmux_wait(&active, "%0:1");
+    assert!(listener.accept().is_err());
+    assert!(!s.dir.path().join("accidental").exists());
+    if remote {
+        assert!(fs::read(s.dir.path().join("ssh-input")).unwrap().is_empty());
         send("\x1b[200~//查找目录下的starvla权重\x1b[201~\r");
         let conn = receive("查找目录下的starvla权重");
         let wire = s.dir.path().join("ssh-input");

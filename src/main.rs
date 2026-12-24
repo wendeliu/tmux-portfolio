@@ -41,7 +41,14 @@ struct Args {
 #[derive(Subcommand)]
 enum Action {
     #[command(hide = true)]
-    Copilot,
+    Copilot {
+        #[arg(long)]
+        chat: bool,
+    },
+    #[command(hide = true)]
+    CopilotPanel {
+        socket: PathBuf,
+    },
     #[command(hide = true, disable_help_flag = true)]
     CopilotSsh {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -349,7 +356,8 @@ fn desktop() -> Result<()> {
 }
 fn main() -> Result<()> {
     let action = match Args::parse().command.unwrap_or(Action::Desktop) {
-        Action::Copilot => return copilot::client(),
+        Action::Copilot { chat } => return copilot::client(chat),
+        Action::CopilotPanel { socket } => return copilot::chat::client(&socket),
         Action::CopilotSsh { args } => std::process::exit(copilot::ssh::run(args)?),
         Action::Serve {
             port,
@@ -415,7 +423,7 @@ fn main() -> Result<()> {
                 if external { "外部 HTTPS" } else { "本机" }
             );
             if policy.config.ai.copilot_enabled {
-                println!("Terminal Copilot 已开启，新终端中 // 后的需求将发送到此接口");
+                println!("Terminal Copilot 已开启，// 生成命令，?? 发送问题及最近 6 轮对话");
                 if policy.config.ai.advanced_copilot_enabled {
                     println!(
                         "Advanced Copilot 将同时发送当前窗格脱密后的可见内容，最多 40 行、8 KiB"

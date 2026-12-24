@@ -18,8 +18,8 @@ that matches the Debian package or portable archive they already have.
 
 | Starting point | How to launch |
 | --- | --- |
-| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.13_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
-| A portable archive | Extract `tmux-portfolio-0.5.13-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
+| A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.15_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
+| A portable archive | Extract `tmux-portfolio-0.5.15-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
 | Source code | Install stable Rust and Cargo, then run the commands below. |
 
 ```bash
@@ -56,6 +56,23 @@ Open **Settings → AI review API → Configure API**, configure a [model endpoi
 Only `//` at the very start of the complete input triggers command generation. A leading space, `echo //text`, URLs and continuation lines keep their normal behavior. A bare `//` stays editable.
 
 Use Copilot at a writable interactive Bash prompt. Standard mode sends the single-line request after `//` to the configured model without attaching history, terminal output, file contents or environment variables. Keep secrets out of requests. With `custom-json`, the endpoint receives `model`, `system` and `prompt` and can return `{"command":"du -h -d1"}`. This feature uses the Bash Readline buffer interface and was tested on Linux with Bash 5.2.
+
+#### Chat sidebar
+
+Starting in 0.5.14, enable **Terminal Copilot** and create a new terminal. Chat works in local Bash and interactive SSH logins. A local tmux pane opens on the right, using about 38% of the window width. Answers stay in the sidebar and never run as commands.
+
+| Where | Type and press Enter | Result |
+| --- | --- | --- |
+| Main terminal | `??Explain du -h -d1` | Show the question and answer on the right. Keep focus in the main terminal. |
+| Main terminal | `??Give another example` | Continue the conversation in the same pane. |
+| Either pane | `??` | Starting in 0.5.15, toggle focus between the main terminal and chat. Open the sidebar if needed without sending a question. |
+| Sidebar | `??Explain further` or `Explain further` | Ask a follow-up and keep focus in chat. |
+| Sidebar | `/back` | Return to the main terminal and leave chat visible. |
+| Either pane | `/close` in chat or `??/close` in the main terminal | Close the sidebar and end the conversation. |
+
+In the main terminal, only `??` at the start of the complete input triggers chat. A leading space, `echo ??` and continuation lines keep normal shell behavior. To scroll in chat, press `Ctrl+b`, release, then press `[`. Press `q` to return. Other viewers of the same terminal can also see the sidebar.
+
+Follow-ups include up to six recent question and answer pairs from this terminal. The service keeps them in memory until the sidebar closes or it detects that all writable clients have detached. Changing the model, endpoint or advanced mode resets the context for future requests. Standard chat excludes screen text. Advanced mode adds redacted visible text from the main pane only and keeps screen snapshots out of chat history. With `custom-json`, the `prompt` string contains `request`, `history` and optional `terminalContext`. The endpoint can return `{"answer":"Your answer"}`.
 
 #### Advanced Copilot
 

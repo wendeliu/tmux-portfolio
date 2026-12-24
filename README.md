@@ -1,5 +1,40 @@
 # tmux portfolio
 
+## Terminal Copilot · v0.5.15
+
+**复杂命令不用背，遇到报错也不用另开一个 Agent。** 在本地 Bash 或 SSH 里，`//` 帮你写命令，`??` 让你边操作边提问。[English examples](#terminal-copilot)
+
+**`//` 一句话，串起四个命令**
+
+SSH 连上服务器，磁盘已经用了 98%。想找出哪些文件最占空间，却记不清 `find` 和 `sort` 的参数？直接在终端里输入一句话。
+
+```text
+//找出当前目录和子目录里最大的 10 个文件，按从大到小列出大小和路径
+```
+
+按一次回车，Copilot 会把建议直接填回输入行。下面是一条 Linux 命令示例。
+
+```bash
+find . -type f -printf '%s\t%p\n' | sort -nr | head -n 10 | numfmt --to=iec
+```
+
+临时想看前 20 个？把 `10` 改成 `20`，**再按一次回车才执行**。
+
+**`??` 左边继续操作，右边随时追问**
+
+| 在主终端输入 | 右侧对话示例 |
+| --- | --- |
+| `??我删了一个很大的日志文件，为什么 df 里的可用空间没变？` | 可能还有进程打开着这个文件。等最后一个进程关闭它，空间才会释放。 |
+| `??怎么查是哪个进程？` | 可以用 `lsof +L1` 列出仍被打开的已删除文件，查看 `COMMAND` 和 `PID` 两列。 |
+
+提问和收到回答时，光标都留在原处。你可以一边等回复，一边在主终端继续排查。单独输入 `??` 才会在主终端和边栏间切换。用 `??/close` 关闭边栏。
+
+**连报错也不用复制。** 开启 **Advanced Copilot** 后，直接问 `??上面这条报错该怎么排查？`。每次提问或生成命令时，本机会先将主窗格的可见文本脱密，再随请求发送给模型，最多 40 行、8 KiB。此功能默认关闭，脱密规则可能遗漏敏感信息。边栏追问会附带最近 6 轮问答。
+
+**开始使用**　在「设置 → AI 审核 API → 配置 API」配置模型，勾选 **Terminal Copilot** 并保存，然后**新建并连接终端**。`//` 和 `??` 必须从整条输入的第一个字符开始。SSH 登录后，先确认出现本机的 `Copilot>` 再按回车，避免将问题发给远端 Shell。
+
+[Copilot 配置与示例](GUIDE.zh-CN.md#terminal-copilot) · [SSH 使用说明](GUIDE.zh-CN.md#ssh-登录后使用-copilot) · [脱密演练](GUIDE.zh-CN.md#脱密演练)
+
 > **终端内核致谢 · Terminal core credits**
 >
 > 感谢 Bruno Meilick 和 [tmux-mcp-rs](https://github.com/bnomei/tmux-mcp) 的贡献者。tmux portfolio 的终端内核基于该项目的 Rust 库，用它托管会话并与 tmux 交互。
@@ -106,6 +141,41 @@ Agent 可以在申请终端前调用 `relay.help`。传 `{}` 查看全部 24 个
 ## English
 
 **Manage your tmux terminals in one desktop window and control how AI agents use them.**
+
+### Terminal Copilot
+
+**Skip the flag lookup and the extra agent window.** In local Bash or over SSH, start with `//` to describe a task or `??` to ask a question right where you’re working.
+
+**`//` Turn one sentence into a pipeline**
+
+You log in to a server over SSH and find the disk nearly full. You know what you need, but the exact `find` and `sort` flags escape you. Type this at the prompt.
+
+```text
+//Show the 10 largest files under this directory, largest first, with sizes and paths
+```
+
+Press Enter once. Copilot replaces your request with an editable command. On Linux, you might see this suggestion.
+
+```bash
+find . -type f -printf '%s\t%p\n' | sort -nr | head -n 10 | numfmt --to=iec
+```
+
+Want the top 20 instead? Change `10` to `20`. **The command runs only when you press Enter again.**
+
+**`??` Keep working on the left and chat on the right**
+
+| Type in the terminal | Example sidebar reply |
+| --- | --- |
+| `??I deleted a huge log file. Why does df still show the same free space?` | A process may still have the file open. The space becomes available when the last process closes it. |
+| `??How do I find that process?` | Run `lsof +L1` to list deleted files that are still open. Check the `COMMAND` and `PID` columns. |
+
+Keep typing while you wait. Neither questions nor replies move focus. In v0.5.15, enter `??` alone to switch between the terminal and chat, or `??/close` to close the sidebar.
+
+**Leave the error on screen.** Enable **Advanced Copilot** and ask `??What should I check first for the error above?` Each question or command request includes up to 40 lines and 8 KiB of visible text from the main pane, redacted locally before sending. This option is off by default. Redaction can miss sensitive data. Chat follow-ups include up to six recent turns.
+
+**Get started** under **Settings → AI review API → Configure API**. Configure a model, enable **Terminal Copilot**, save and **create a new terminal**. Both prefixes must start at the first character of the input. Over SSH, look for the local `Copilot>` prompt before pressing Enter to avoid sending your question to the remote shell.
+
+[Copilot setup and examples](GUIDE.en.md#terminal-copilot) · [Copilot over SSH](GUIDE.en.md#copilot-over-ssh) · [Redaction walkthrough](GUIDE.en.md#redaction)
 
 Follow the [illustrated guide](GUIDE.en.md) to start your first session, [review a command](GUIDE.en.md#walkthrough) and [test redaction](GUIDE.en.md#redaction).
 

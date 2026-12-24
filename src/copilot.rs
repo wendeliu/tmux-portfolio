@@ -1,4 +1,5 @@
 //! Interactive Bash helper and cancellable local command generation.
+pub mod chat;
 pub mod ssh;
 use crate::{core::Shared, local, reviewer};
 use anyhow::{ensure, Context, Result};
@@ -35,12 +36,15 @@ struct Request {
     #[serde(default)]
     pane: String,
     prompt: String,
+    #[serde(default)]
+    chat: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 enum Reply {
     Generating,
     Pass,
+    Chat,
     Keep,
     Command(String),
     Failed(String),
@@ -135,7 +139,7 @@ async fn generate(
     }
     ensure!(cfg.copilot_enabled, "COPILOT_DISABLED");
     let prompt = req.prompt.trim();
-    if prompt.is_empty() {
+    if prompt.is_empty() && !req.chat {
         return Ok(Reply::Keep);
     }
     ensure!(
@@ -144,8 +148,12 @@ async fn generate(
     );
     // The caller identifies its pane, but only the managed record can select
     // a capture target. Older clients without a pane ID cannot share text.
-    if cfg.advanced_copilot_enabled {
+    if cfg.advanced_copilot_enabled || req.chat {
         ensure!(req.pane == record.info.pane_id, "COPILOT_PANE_MISMATCH");
+    }
+    if req.chat {
+        chat::submit(&state, &record, prompt).await?;
+        return Ok(Reply::Chat);
     }
     let mut progress = serde_json::to_vec(&Reply::Generating)?;
     progress.push(b'\n');
@@ -193,7 +201,11 @@ pub async fn serve(mut stream: BufReader<UnixStream>, state: Shared, frame: &[u8
     }
 }
 
-fn connect(prompt: String, timeout: Duration) -> Result<std::os::unix::net::UnixStream> {
+fn connect(
+    prompt: String,
+    chat: bool,
+    timeout: Duration,
+) -> Result<std::os::unix::net::UnixStream> {
     let tmux = std::env::var("TMUX")?;
     let socket = tmux
         .rsplitn(3, ',')
@@ -210,6 +222,7 @@ fn connect(prompt: String, timeout: Duration) -> Result<std::os::unix::net::Unix
             socket,
             pane,
             prompt,
+            chat,
         },
     )?;
     stream.write_all(b"\n")?;
@@ -219,18 +232,18 @@ fn connect(prompt: String, timeout: Duration) -> Result<std::os::unix::net::Unix
 // A blank request checks live configuration and writable attachment without
 // starting a model call. An offline backend should not block an SSH login.
 fn active() -> bool {
-    connect(String::new(), Duration::from_secs(2))
+    connect(String::new(), false, Duration::from_secs(2))
         .and_then(|stream| Ok(serde_json::from_reader(stream.take(65536))?))
         .is_ok_and(|reply| matches!(reply, Reply::Keep))
 }
 
-pub fn client() -> Result<()> {
+pub fn client(chat: bool) -> Result<()> {
     let mut prompt = String::new();
     io::stdin()
         .take((LIMIT + 2) as u64)
         .read_to_string(&mut prompt)?;
     ensure!(prompt.pop() == Some('\n'), "Copilot input too long");
-    let stream = connect(prompt, Duration::from_secs(70))?;
+    let stream = connect(prompt, chat, Duration::from_secs(70))?;
     let mut replies = serde_json::Deserializer::from_reader(io::BufReader::new(stream.take(65536)))
         .into_iter::<Reply>();
     let mut reply = replies.next().context("Copilot disconnected")??;
@@ -241,6 +254,7 @@ pub fn client() -> Result<()> {
         reply = next.context("Copilot disconnected")??;
     }
     match reply {
+        Reply::Chat => print!("chat"),
         Reply::Pass => print!("pass"),
         Reply::Keep | Reply::Generating => (),
         Reply::Failed(code) => eprintln!("Copilot: {code}"),

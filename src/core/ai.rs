@@ -89,6 +89,16 @@ impl Core {
         Ok((session.record.clone(), cfg, self.review_key().to_owned()))
     }
 
+    pub(crate) fn chat_slot(
+        &self,
+        id: &str,
+    ) -> Result<(crate::copilot::chat::Slot, crate::settings::Language)> {
+        Ok((
+            self.sessions.get(id).context("SESSION_GONE")?.chat.clone(),
+            self.settings.appearance.language,
+        ))
+    }
+
     pub(super) fn model_key_for(&self, cfg: &AiConfig, update: Option<String>) -> Result<String> {
         if let Some(key) = update {
             let key = key.trim().to_owned();
