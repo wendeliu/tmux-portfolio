@@ -1,9 +1,15 @@
-//! Terminal data and approvals stay in the desktop. HTTP only discovers the local inbox.
-//! The only data path is the anonymous pipe-pane socket between tmux and
-//! the one program the operator started. The controller never reads payloads.
+//! 2026-12-22
+//! 目的 分离桌面审批和终端生命周期，避免窗口关闭或显示后端切换结束已交接的会话。
+//! 思路 应用请求由 incoming 接收，桌面的审批与管理动作由 desktop 转发，
+//! 后台的 Manager 持有申请和手动 Connection。两种方式都使用本模块的 Terminal 建立专用窗格，
+//! 交接时把密封的程序快照接到 tmux 的匿名 pipe-pane 数据管道。
+//! HTTP 负责发现应用申请地址，本机管理连接传状态和操作；终端数据由 tmux 和获授权的程序直接收发。
+pub mod desktop;
 pub mod incoming;
 mod lifecycle;
+pub mod manager;
 use anyhow::{ensure, Context, Result};
+use desktop::Environment;
 use lifecycle::Lifecycle;
 pub use lifecycle::{Identity, Stage, Status};
 use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, OFlags, SealFlags};
@@ -113,10 +119,19 @@ struct Terminal {
     dir: TempDir,
     client: Child,
     lines: Lines<BufReader<ChildStdout>>,
+    // 2026-12-22 目的 保留另行打开登录窗口时所需的桌面环境。
+    // 思路 从发起手动登录或批准应用的桌面复制白名单数据。实际调用窗口启动器时使用这份快照，
+    // 因此之后更换管理窗口不需要修改已经建立的终端。
+    #[cfg(not(test))]
+    environment: Environment,
 }
 
 impl Terminal {
-    async fn start() -> Result<Self> {
+    // 2026-12-22 目的 从服务进程建立原来的专用登录窗格。
+    // 思路 tmux 从受控的 PATH、SHELL 和用户环境启动，再补入桌面连接提供的显示和 SSH 代理变量。
+    // 保留权限为 0700 的临时目录、一份独立的登录脚本和一个后台控制客户端。
+    // 等到 tmux 发送会话切换事件，才把这个句柄交给后续打开登录窗口的流程。
+    async fn start(environment: &Environment) -> Result<Self> {
         let dir = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .prefix("portfolio-")
@@ -128,27 +143,18 @@ impl Terminal {
             .env("PATH", "/usr/bin:/bin")
             .env("SHELL", "/bin/bash")
             .env("HISTFILE", "/dev/null");
-        for name in [
-            "HOME",
-            "USER",
-            "LOGNAME",
-            "LANG",
-            "DISPLAY",
-            "WAYLAND_DISPLAY",
-            "XAUTHORITY",
-            "XDG_RUNTIME_DIR",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "SSH_AUTH_SOCK",
-        ] {
+        for name in ["HOME", "USER", "LOGNAME", "LANG", "XDG_RUNTIME_DIR"] {
             if let Some(value) = std::env::var_os(name) {
                 cmd.env(name, value);
             }
         }
+        cmd.envs(environment.iter());
         #[cfg(test)]
         cmd.env("QT_QPA_PLATFORM", "offscreen");
         cmd.current_dir(std::env::var_os("HOME").context("missing HOME")?);
-        // Retain one control client for lifecycle only. No other sessions
-        // share this server. Losing the GUI also terminates the login.
+        // Keep a backend-owned, no-output control client attached to this
+        // dedicated server. It maintains the session after the login window
+        // detaches and gives the backend a channel to end the terminal.
         let mut client = cmd
             .args(["-f", "/dev/null", "-S"])
             .arg(dir.path().join("tmux"))
@@ -191,7 +197,13 @@ impl Terminal {
             .kill_on_drop(true)
             .spawn()?;
         let lines = BufReader::new(client.stdout.take().unwrap()).lines();
-        let mut terminal = Self { dir, client, lines };
+        let mut terminal = Self {
+            dir,
+            client,
+            lines,
+            #[cfg(not(test))]
+            environment: environment.clone(),
+        };
         while !terminal.line().await?.starts_with("%session-changed ") {}
         Ok(terminal)
     }
@@ -262,7 +274,11 @@ impl Terminal {
                 "srpc",
             ],
         )?;
+        // 2026-12-22 目的 让从后台执行的窗口启动器连接到原桌面。
+        // 思路 附加保存的图形环境，用新建的专用 tmux 地址作为连接目标。
+        // 清理启动器环境中的 TMUX 和 TMUX_PANE，避免嵌套的 tmux 环境干扰本次附着。
         let result = Command::from(launcher)
+            .envs(self.environment.iter())
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .kill_on_drop(true)
@@ -381,7 +397,17 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn start(db: PathBuf, path: PathBuf, previous: Option<String>) -> Self {
+    // 2026-12-22 目的 让手动接入和重连也由后台持有，并保留原审批顺序。
+    // 思路 后台为每次尝试创建 Identity、状态通道及分开的批准和取消通道，再启动工作线程。
+    // 线程先打开审计库并校验、密封指定程序，再使用桌面环境打开专用终端。
+    // 原登录流程在用户分离窗口后进入 Ready，收到 grant 才交接数据管道。
+    // 工作线程同时监听取消信号，结束后释放专用终端并写最终审计；Manager 保留用于展示的会话状态。
+    pub fn start(
+        db: PathBuf,
+        path: PathBuf,
+        previous: Option<String>,
+        environment: Environment,
+    ) -> Self {
         let identity = Identity::new(path, previous, false);
         let worker_identity = identity.clone();
         let path = identity.path.clone();
@@ -407,7 +433,9 @@ impl Connection {
                 .and_then(|runtime| {
                     runtime.block_on(async {
                         lifecycle.set(Stage::Opening)?;
-                        let mut term = timeout(Duration::from_secs(5), Terminal::start()).await??;
+                        let mut term =
+                            timeout(Duration::from_secs(5), Terminal::start(&environment))
+                                .await??;
                         let result = tokio::select! {
                             biased;
                             _ = stop => Ok(Stage::Cancelled),
@@ -437,6 +465,15 @@ impl Connection {
 
     pub fn cancel(&mut self) {
         self.cancel.take();
+    }
+
+    // 2026-12-22 目的 关闭最后一个审批窗口时，取消还需要人工核对的手动登录。
+    // 思路 approve() 交接批准信号时会取走 grant。只在 grant 还存在且状态未终止时发送取消，
+    // 因而批准信号已经发出、工作线程尚未切换到 Running 的会话也会继续。
+    pub fn cancel_if_unapproved(&mut self) {
+        if self.grant.is_some() && !self.status.borrow().stage.finished() {
+            self.cancel();
+        }
     }
 }
 
@@ -492,8 +529,14 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires tmux and OpenSSH"]
+    // 2026-12-22 目的 在后台接管后继续检查真实窗格的保活参数和关闭识别。
+    // 思路 通过空显示环境启动专用 tmux，验证登录脚本实际生效，并检查窗格退出后的最终状态。
     async fn login_installs_ssh_keepalive_and_reaps_a_closed_pane() -> Result<()> {
-        let mut term = timeout(Duration::from_secs(5), Terminal::start()).await??;
+        let mut term = timeout(
+            Duration::from_secs(5),
+            Terminal::start(&Environment::default()),
+        )
+        .await??;
         let dir = tempfile::tempdir()?;
         let config = dir.path().join("ssh-config");
         term.command(&format!(
@@ -519,15 +562,18 @@ mod tests {
     }
 
     #[test]
+    // 2026-12-22 目的 验证后端接管后，重连仍作为独立尝试留痕。
+    // 思路 两次使用相同的无效程序路径启动会话，第二次传入第一次的会话 ID，
+    // 最后核对各自的会话 ID 与第二次审计中的 previousSessionId。
     fn reconnect_registers_a_new_attempt_linked_to_the_previous_session() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = dir.path().join("audit.sqlite3");
         let audit = crate::storage::Store::open(&db)?;
         let path = dir.path().join("missing-program");
-        let first = Connection::start(db.clone(), path.clone(), None);
+        let first = Connection::start(db.clone(), path.clone(), None, Environment::default());
         let first_id = first.identity.id.clone();
         drop(first);
-        let retry = Connection::start(db, path, Some(first_id.clone()));
+        let retry = Connection::start(db, path, Some(first_id.clone()), Environment::default());
         let retry_id = retry.identity.id.clone();
         assert_ne!(first_id, retry_id);
         drop(retry);
@@ -538,6 +584,9 @@ mod tests {
         Ok(())
     }
 
+    // 2026-12-22 目的 验证环境传递改造不会改变交接后的原始流和分帧数据。
+    // 思路 测试用空桌面环境建立真实 tmux 窗格，以测试控制客户端替代图形窗口，
+    // 然后通过原有 pipe-pane 交接路径向本机回环程序收发字节。
     async fn echo_through_handoff(example: &str, framed: bool) -> Result<()> {
         let dir = tempfile::tempdir_in("/tmp")?;
         let path = dir.path().join("program with spaces");
@@ -575,7 +624,11 @@ mod tests {
             "stty raw -echo && read x && echo SRPC-READY && exec /bin/cat".into()
         };
         fs::write(&path, b"replaced")?;
-        let mut term = timeout(Duration::from_secs(5), Terminal::start()).await??;
+        let mut term = timeout(
+            Duration::from_secs(5),
+            Terminal::start(&Environment::default()),
+        )
+        .await??;
         let socket = term.dir.path().join("tmux");
         assert_eq!(term.state().await?, "1:1:1:%0:1:0");
         let mut other = Command::new(managed_tmux_program())

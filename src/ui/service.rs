@@ -152,6 +152,20 @@ impl App {
                 "保留 {count} 个 tmux 终端及运行中的任务。{agents} 个 Agent 将断开，原授权失效，需重新申请接入。",
                 "Keep {count} tmux terminals and their tasks. {agents} agents will disconnect and must request access again."
             ));
+            // 2026-12-22 目的 让用户确认重启之前知道哪些连接会结束。
+            // 思路 使用后台上报的 activeSrpcSessions 单独提示受影响的 S-RPC 会话数。
+            // 普通终端会在后台重启后恢复；已交接的 S-RPC 数据管道随当前后台结束，需要重新登录。
+            let srpc = self.state["activeSrpcSessions"].as_u64().unwrap_or(0);
+            if srpc > 0 {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    ui_format!(
+                        lang,
+                        "确认后将结束 {srpc} 个 S-RPC 会话。",
+                        "Confirming will end {srpc} S-RPC sessions."
+                    ),
+                );
+            }
             let busy = !rows(&self.state["pending"]).is_empty()
                 || self.state["activeTransfers"].as_u64().unwrap_or(0) > 0;
             if busy {

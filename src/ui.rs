@@ -87,7 +87,9 @@ pub fn run(
                 console: Default::default(),
                 installer: Default::default(),
                 #[cfg(target_os = "linux")]
-                srpc: srpc::Panel::new(text(&state["url"])),
+                // 2026-12-22 目的 保留 Wayland 回退前后台已经交接的终端。
+                // 思路 创建空面板；更新循环负责连接后台并读取原有会话，构造窗口时无需重新启动监听器。
+                srpc: Default::default(),
                 state,
                 confirm: None,
             }))
@@ -501,8 +503,13 @@ impl eframe::App for App {
             }
             self.last = Some(Instant::now());
         }
+        // 2026-12-22 目的 让新桌面能在旧后台仍运行时正常显示升级提示。
+        // 思路 先用现有 Status 查询判断版本，双方一致时才轮询新的 S-RPC 管理连接。
+        // 对旧后台继续使用原界面更新与升级流程，避免把新握手送给只支持旧请求格式的服务。
         #[cfg(target_os = "linux")]
-        self.srpc.poll(ctx, lang);
+        if self.state["serviceVersion"] == crate::service::VERSION {
+            self.srpc.poll(ctx, lang);
+        }
         let state = self.state.clone();
         let narrow = ctx.screen_rect().width() < 900.;
         self.sidebar(ctx, &state, narrow);

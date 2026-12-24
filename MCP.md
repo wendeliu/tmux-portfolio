@@ -2,7 +2,13 @@
 
 ## overview
 
-连接本机 Streamable HTTP 地址 `http://127.0.0.1:17300/api/mcp`，无需密钥。先 initialize，再发送 notifications/initialized。保留服务器分配的 Mcp-Session-Id，每次 JSON-RPC 调用使用不同 id。不同 Agent 使用不同逻辑连接。不要共享会话标识。
+<!--
+2026-12-22 目的 让 Agent 区分 MCP 会话到期和终端仍在运行。
+思路 在初始化和会话 ID 段落说明一小时期限从最后一次协议活动算起，
+并沿用现有恢复申请来接回后台保存的终端。
+-->
+
+连接本机 Streamable HTTP 地址 `http://127.0.0.1:17300/api/mcp`，无需密钥。先 initialize，再发送 notifications/initialized。保留服务器分配的 Mcp-Session-Id，每次 JSON-RPC 调用使用不同 id。不同 Agent 使用不同逻辑连接。不要共享会话标识。MCP 会话连续 1 小时没有协议活动后过期。终端仍在后台运行，重新连接的 Agent 可申请恢复原终端。
 
 随时调用 relay.help。空对象返回目录，传 {"topic":"shell.exec"} 查看单个工具和参数，传 {"topic":"errors"} 获取错误码表，传 {"topic":"SESSION_EXCLUSIVE"} 查看处理建议。无需申请终端即可查阅。
 

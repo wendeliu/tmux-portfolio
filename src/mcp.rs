@@ -11,7 +11,9 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler,
 };
 use serde_json::{json, Value};
-use std::sync::Arc;
+// 2026-12-22 目的 显式设置 Agent 逻辑会话的空闲期限。
+// 思路 用 Duration 传入 rmcp 会话管理器，沿用其管理会话和检测空闲的流程。
+use std::{sync::Arc, time::Duration};
 
 // rmcp creates one handler per logical MCP session, independent of TCP connections.
 struct Handler {
@@ -21,6 +23,10 @@ struct Handler {
 }
 
 pub fn router(core: Shared, port: u16) -> Router {
+    // 2026-12-22 目的 让发现接口读取同一个后台的 S-RPC 状态。
+    // 思路 在构造 MCP Handler 工厂前保留一份共享 Core 引用，供 Linux 发现路由使用。
+    #[cfg(target_os = "linux")]
+    let discovery_core = core.clone();
     let config = StreamableHttpServerConfig::default()
         .with_stateful_mode(true)
         .with_allowed_hosts([format!("127.0.0.1:{port}"), format!("localhost:{port}")])
@@ -28,6 +34,12 @@ pub fn router(core: Shared, port: u16) -> Router {
             format!("http://127.0.0.1:{port}"),
             format!("http://localhost:{port}"),
         ]);
+    // 2026-12-22 目的 给 Agent 留出等待长任务和用户回复的时间。
+    // 思路 从 rmcp 默认 LocalSessionManager 开始，只把连续空闲期限设为 3600 秒。
+    // 随后把该实例传给实际的 Streamable HTTP 服务，使此路由新建的逻辑会话都使用这一期限。
+    // 这个期限控制 MCP 是否还有效，终端闲置关闭和待批请求到期由各自的规则处理。
+    let mut sessions = LocalSessionManager::default();
+    sessions.session_config.keep_alive = Some(Duration::from_secs(3600));
     let service: StreamableHttpService<Handler, LocalSessionManager> = StreamableHttpService::new(
         move || {
             Ok(Handler {
@@ -36,21 +48,25 @@ pub fn router(core: Shared, port: u16) -> Router {
                 life: Arc::new(()),
             })
         },
-        Default::default(),
+        Arc::new(sessions),
         config,
     );
     let router = Router::new().nest_service("/api/mcp", service);
-    // Discovery only. No terminal access or approval is available over HTTP.
+    // 2026-12-22 目的 保留应用对 S-RPC 套接字的发现方式。
+    // 思路 路由从本服务的 Manager 查找有效监听地址；监听未建立时仍按原响应格式返回空 socket。
+    // 应用使用该地址走 Unix 申请协议，HTTP 响应只提供协议版本和套接字位置。
     #[cfg(target_os = "linux")]
     let router = router.route(
         "/api/mcp/srpc",
-        axum::routing::get(move || async move {
-            use std::os::unix::fs::FileTypeExt;
-            let socket = crate::srpc::incoming::endpoint(port).ok().filter(|p| {
-                p.symlink_metadata()
-                    .is_ok_and(|m| m.file_type().is_socket())
-            });
-            axum::Json(json!({"version": 1, "socket": socket}))
+        axum::routing::get(move || {
+            let core = discovery_core.clone();
+            async move {
+                let socket =
+                    core.lock().await.srpc.as_ref().and_then(|manager| {
+                        manager.listening_socket().map(std::path::Path::to_owned)
+                    });
+                axum::Json(json!({"version": 1, "socket": socket}))
+            }
         }),
     );
     router

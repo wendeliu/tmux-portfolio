@@ -89,11 +89,15 @@ pub fn compatibility(state: &Value) -> Compatibility {
     Compatibility::Current
 }
 
+// 2026-12-22 目的 避免只运行 S-RPC 的旧后台被桌面启动时误判为空闲。
+// 思路 在原有普通会话、Agent、待审批和传输检查之外读取 activeSrpcSessions。
+// 该值非零时，桌面保留服务版本提示，等待用户处理或明确选择重启；没有该字段的旧版按零处理。
 pub fn idle(state: &Value) -> bool {
     ["sessions", "agents", "pending"]
         .iter()
         .all(|key| state[key].as_array().is_some_and(Vec::is_empty))
         && state["activeTransfers"].as_u64().unwrap_or(0) == 0
+        && state["activeSrpcSessions"].as_u64().unwrap_or(0) == 0
 }
 
 #[derive(Serialize, Deserialize)]
@@ -376,8 +380,13 @@ mod tests {
             state[key] = json!([{}]);
             assert!(!idle(&state));
         }
-        let mut state = status();
-        state["activeTransfers"] = json!(1);
-        assert!(!idle(&state));
+        // 2026-12-22 目的 防止以后修改空闲规则时漏掉 S-RPC 会话。
+        // 思路 每次从空闲状态出发，只把一种活跃计数设为一。分别验证文件传输和单个 S-RPC
+        // 会话都足以阻止自动重启，同时保留上面的旧版本兼容断言。
+        for key in ["activeTransfers", "activeSrpcSessions"] {
+            let mut state = status();
+            state[key] = json!(1);
+            assert!(!idle(&state));
+        }
     }
 }

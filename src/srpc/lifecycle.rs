@@ -1,10 +1,16 @@
+//! 2026-12-22
+//! 目的 让后台记录会话生命周期，桌面重建后还能显示同一会话及其最近变化。
+//! 思路 每次尝试用 Identity 关联审计事件与窗口条目。工作线程维护 Lifecycle，
+//! 先写入 SQLite，再通过 watch 发布最近的 Status。后台读取 watch 快照并序列化给界面。
+//! 界面读取状态和返回时间以绘制列表，数据管道和工作线程仍由后台会话持有。
 use crate::storage::Store;
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
     Checking,
     Pending,
@@ -35,6 +41,13 @@ impl Stage {
         )
     }
 
+    // 2026-12-22 目的 使后台的重连检查与界面的按钮一致。
+    // 思路 只有原尝试已终止才能创建新的登录。被拒绝、程序文件无效或审计失败的尝试
+    // 不能从旧条目直接重连，由用户解决问题后重新发起。
+    pub fn can_reconnect(self) -> bool {
+        self.finished() && !matches!(self, Self::Denied | Self::Invalid | Self::AuditFailed)
+    }
+
     fn event(self) -> &'static str {
         match self {
             Self::Checking => "srpc_checking",
@@ -54,7 +67,7 @@ impl Stage {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Identity {
     pub id: String,
     pub path: PathBuf,
@@ -73,11 +86,13 @@ impl Identity {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Status {
     pub stage: Stage,
     pub digest: String,
-    pub updated: chrono::DateTime<chrono::Local>,
+    // 2026-12-22 目的 让不同窗口看到相同的状态更新时间。
+    // 思路 使用后台生成的 Unix 秒数传输，桌面负责转换本地时区并格式化。
+    pub updated: i64,
 }
 
 pub struct Lifecycle {
@@ -92,7 +107,9 @@ impl Lifecycle {
         watch::channel(Status {
             stage,
             digest: String::new(),
-            updated: chrono::Local::now(),
+            // 2026-12-22 目的 让初始阶段也有明确时间。
+            // 思路 创建 watch 通道时记录后台时刻，首个审计阶段发出前即可给桌面读取。
+            updated: chrono::Utc::now().timestamp(),
         })
     }
 
@@ -133,7 +150,9 @@ impl Lifecycle {
                 Stage::AuditFailed
             },
             digest: self.digest.clone(),
-            updated: chrono::Local::now(),
+            // 2026-12-22 目的 让更新时间反映状态发布，且可在桌面重建后复用。
+            // 思路 审计成功时发布实际阶段，写入失败时发布 AuditFailed。两条路径都更新同一时间字段。
+            updated: chrono::Utc::now().timestamp(),
         });
         result.context("S-RPC audit write failed")
     }

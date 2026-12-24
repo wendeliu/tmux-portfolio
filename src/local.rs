@@ -17,8 +17,10 @@ use std::{
     time::Duration,
 };
 use tmux_mcp_rs::tmux::managed_tmux_program;
+// 2026-12-22 目的 让原本处理单次管理请求的入口也能识别 S-RPC 桌面长连接。
+// 思路 用缓冲读取检查首行，同时保留同一批到达的其余字节供原 JSON 解析或桌面处理器读取。
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, UnixListener},
     sync::Mutex,
 };
@@ -101,17 +103,37 @@ pub(crate) fn exchange(mut stream: UnixStream, action: Admin) -> Result<Value> {
     Ok(v["result"].clone())
 }
 
-async fn handle(mut stream: tokio::net::UnixStream, state: Shared) -> Result<()> {
-    ensure!(
-        stream.peer_cred()?.uid() == geteuid().as_raw(),
-        "invalid client uid"
-    );
+// 2026-12-22 目的 复用原本机管理入口，保留普通 CLI 调用，并识别需要登记在线窗口的 S-RPC 调用。
+// 思路 先向内核核对对端 UID。若首行是 S-RPC 问候词，在身份复核后把整个缓冲连接交给桌面处理器，
+// 其中可能已经缓冲了下一行环境数据。普通请求继续读取客户端写端的 EOF，按原协议解析完整 JSON。
+// 两种请求共享原有的首包读取限长和超时。
+async fn handle(stream: tokio::net::UnixStream, state: Shared) -> Result<()> {
+    let peer = stream.peer_cred()?;
+    ensure!(peer.uid() == geteuid().as_raw(), "invalid client uid");
+    let mut input = BufReader::new(stream);
     let mut buf = Vec::new();
-    tokio::time::timeout(
-        Duration::from_secs(3),
-        (&mut stream).take(2097153).read_to_end(&mut buf),
-    )
+    let desktop = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut input = (&mut input).take(2097153);
+        input.read_until(b'\n', &mut buf).await?;
+        #[cfg(target_os = "linux")]
+        if buf == crate::srpc::desktop::GREETING {
+            return Ok::<_, std::io::Error>(true);
+        }
+        input.read_to_end(&mut buf).await?;
+        Ok(false)
+    })
     .await??;
+    #[cfg(target_os = "linux")]
+    if desktop {
+        // 2026-12-22 目的 避免同一账号下的应用申请者获得桌面管理权限。
+        // 思路 使用内核报告的 PID 核对确实在运行当前 Portfolio 可执行文件，
+        // 通过后才把连接交给能够提交审批和管理操作的处理器。
+        crate::srpc::desktop::verify_peer(peer.pid().context("Missing desktop PID")?)?;
+        return crate::srpc::desktop::serve(input, state).await;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = desktop;
+    let mut stream = input.into_inner();
     let action = if buf.len() > 2097152 {
         None
     } else {
@@ -262,6 +284,14 @@ async fn serve(
     let state = Arc::new(Mutex::new(
         Core::new(db, settings, policy, url.clone()).await?,
     ));
+    // 2026-12-22 目的 让后台启动时接管 S-RPC 入口及会话。
+    // 思路 此时 TCP 已完成绑定，按实际端口计算原 S-RPC Unix 套接字。
+    // 用原数据目录构造 Manager 并放到 Core，确保 HTTP 发现、管理请求和后台维护使用同一个实例。
+    #[cfg(target_os = "linux")]
+    {
+        let endpoint = crate::srpc::incoming::endpoint(port)?;
+        state.lock().await.srpc = Some(crate::srpc::manager::Manager::new(endpoint, dir));
+    }
     if path.try_exists()? {
         ensure!(
             UnixStream::connect(&path).is_err(),
@@ -296,8 +326,91 @@ async fn serve(
             }
         }
     }
-    state.lock().await.stopping = true;
+    // 2026-12-22 目的 在后台主动退出时给 S-RPC 工作线程收尾及记录终态的机会。
+    // 思路 标记后台停止以拒绝新操作，再从 Core 取出 Manager。
+    // 释放监听器和手动会话句柄时，原有取消信号会通知各工作线程回收会话。
+    // 应用监听器最多等两秒让在途任务退出，再关闭自己的运行时。
+    {
+        let mut core = state.lock().await;
+        core.stopping = true;
+        #[cfg(target_os = "linux")]
+        core.srpc.take();
+    }
     http.abort();
     fs::remove_file(path)?;
     Ok(())
+}
+
+// 2026-12-22 目的 验证桌面连接 EOF 由后台正确处理，重开窗口可以还原原会话视图。
+// 思路 使用 Unix 套接字对调用实际的 handle，发送与桌面相同的问候词、环境和操作。
+// 用不存在的程序获得独立的手动尝试 ID，关闭前一条连接并等待后端结束登记。
+// 后一条连接拉取 Status 必须得到同一个 ID。本测试核验记录的所有权，运行中的应用传输由入站测试覆盖。
+#[cfg(all(test, target_os = "linux"))]
+mod srpc_desktop_tests {
+    use super::*;
+    use crate::srpc::desktop::{Action, Environment, State, GREETING};
+
+    async fn send_request(
+        stream: &mut BufReader<tokio::net::UnixStream>,
+        action: Action,
+    ) -> Result<State> {
+        let mut frame = serde_json::to_vec(&action)?;
+        frame.push(b'\n');
+        stream.get_mut().write_all(&frame).await?;
+        let mut reply = String::new();
+        stream.read_line(&mut reply).await?;
+        serde_json::from_str::<Result<State, String>>(&reply)?.map_err(anyhow::Error::msg)
+    }
+
+    async fn connect_desktop(
+        core: Shared,
+    ) -> Result<(
+        BufReader<tokio::net::UnixStream>,
+        tokio::task::JoinHandle<Result<()>>,
+    )> {
+        let (server, mut client) = tokio::net::UnixStream::pair()?;
+        let worker = tokio::spawn(handle(server, core));
+        client.write_all(GREETING).await?;
+        let mut environment = serde_json::to_vec(&Environment::default())?;
+        environment.push(b'\n');
+        client.write_all(&environment).await?;
+        Ok((BufReader::new(client), worker))
+    }
+
+    #[tokio::test]
+    async fn srpc_desktop_admin_reconnect_keeps_backend_session_view() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::storage::Store::open(&dir.path().join("state.sqlite3"))?;
+        let (settings, policy) =
+            crate::settings::Settings::open(dir.path().join("settings.json"), dir.path(), &db)?;
+        let mut backend = Core::new(db, settings, policy, String::new()).await?;
+        backend.srpc = Some(crate::srpc::manager::Manager::new(
+            dir.path().join("srpc.sock"),
+            dir.path().into(),
+        ));
+        let core = Arc::new(Mutex::new(backend));
+        let (mut client, worker) = connect_desktop(core.clone()).await?;
+        let original = send_request(&mut client, Action::Open(dir.path().join("absent"))).await?;
+        let id = original
+            .manual
+            .context("Missing manual attempt")?
+            .identity
+            .id;
+        drop(client);
+        worker.await??;
+
+        let (mut client, worker) = connect_desktop(core).await?;
+        let reopened = send_request(&mut client, Action::Status).await?;
+        assert_eq!(
+            reopened
+                .manual
+                .context("Missing original attempt")?
+                .identity
+                .id,
+            id
+        );
+        drop(client);
+        worker.await??;
+        Ok(())
+    }
 }

@@ -1,5 +1,10 @@
-//! Local desktop application requests. The socket carries lifecycle messages only.
-use super::{Identity, Lifecycle, Program, Stage, Status, Terminal, ATTACHED, PIPED};
+//! 2026-12-22
+//! 目的 让应用继续使用既有 S-RPC 申请协议，同时由后台持有申请和交接后的终端。
+//! 思路 Inbox 工作线程接收应用连接，从内核取得进程身份，校验可执行文件并创建密封快照。
+//! 线程把 Request 交给后台 Manager，自己持有申请套接字、快照和后续创建的终端。
+//! Manager 用 Request 上的通道批准或取消。批准携带登录环境，工作线程按原消息顺序
+//! 开窗、等待应用确认并交接。交接后监视 tmux 的数据管道，写审计结果并回收终端。
+use super::{Environment, Identity, Lifecycle, Program, Stage, Status, Terminal, ATTACHED, PIPED};
 use anyhow::{ensure, Context, Result};
 use rustix::process::geteuid;
 use std::{
@@ -64,17 +69,25 @@ pub struct Request {
     pub identity: Identity,
     pub digest: String,
     pub status: watch::Receiver<Status>,
-    decision: Option<oneshot::Sender<bool>>,
+    // 2026-12-22 目的 把审批结果和启动窗口所需环境一起送给原申请线程。
+    // 思路 Some(environment) 表示允许继续登录，None 表示拒绝。决定发出时取走此发送端。
+    // cancel 是独立的生命周期信号，批准后仍保留给后台的“结束登录”操作。
+    decision: Option<oneshot::Sender<Option<Environment>>>,
     cancel: Option<oneshot::Sender<()>>,
 }
 impl Request {
-    pub fn decide(&mut self, allow: bool) {
+    pub fn decide(&mut self, environment: Option<Environment>) {
         if let Some(reply) = self.decision.take() {
-            let _ = reply.send(allow);
+            let _ = reply.send(environment);
         }
     }
+    // 2026-12-22 目的 区分真正待批与状态通知仍暂留在 Pending 的请求。
+    // 思路 程序线程和管理线程独立运行，状态通知可能晚于决定或取消。
+    // 只有两个发送端都还在、程序线程也仍报告 Pending 时，窗口才可以提交审批。
     pub fn pending(&self) -> bool {
-        self.decision.is_some() && self.status.borrow().stage == Stage::Pending
+        self.cancel.is_some()
+            && self.decision.is_some()
+            && self.status.borrow().stage == Stage::Pending
     }
     pub fn cancel(&mut self) {
         self.cancel.take();
@@ -90,50 +103,59 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    fn apply_trust(&self, r: &mut Request) {
-        if self.trust.matches(&r.identity.path, &r.digest) {
-            r.decide(true);
+    // 2026-12-22 目的 沿用已经保存的程序信任，让获信任的申请继续使用原登录流程。
+    // 思路 Manager 在有在线桌面时传入该窗口环境。此处核对已验证的路径和快照指纹，
+    // 匹配后走与人工允许相同的审批通道；不匹配时申请留在待批队列。
+    pub fn apply_trust(&self, r: &mut Request, environment: &Environment) {
+        if r.pending() && self.trust.matches(&r.identity.path, &r.digest) {
+            r.decide(Some(environment.clone()));
         }
     }
 
+    // 2026-12-22 目的 让收取申请和批准申请留在不同步骤。
+    // 思路 非阻塞地取出工作线程已校验的 Request。Manager 随后根据在线桌面和程序信任，
+    // 决定取消、自动允许或展示给用户审批。
     pub fn next_request(&self) -> Option<Request> {
-        let mut r = self.requests.try_recv().ok()?;
-        self.apply_trust(&mut r);
-        Some(r)
+        self.requests.try_recv().ok()
     }
 
-    pub fn remember(&mut self, r: &mut Request) -> Result<()> {
+    // 2026-12-22 目的 区分尚有 Inbox 对象与确实还在监听的情况。
+    // 思路 检查原工作线程的 JoinHandle。线程结束后，Manager 停止公告该入口，
+    // 并释放已结束的 Inbox，让后台维护周期重新绑定。
+    pub(super) fn listening(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+    }
+
+    // 2026-12-22 目的 确保“允许并加入信任”写入的是当前申请的身份。
+    // 思路 先核对申请仍待批且状态通道的工作线程还在，再保存校验过的路径和指纹。
+    // 保存成功后，调用方用同一个 Request 发送本次允许。保存出错会返回错误，申请仍可审批。
+    pub fn remember(&mut self, r: &Request) -> Result<()> {
         ensure!(
             r.pending() && r.status.has_changed().is_ok(),
             "request expired"
         );
         self.trust
-            .set(&self.file, &r.identity.path, Some(r.digest.clone()))?;
-        r.decide(true);
-        Ok(())
+            .set(&self.file, &r.identity.path, Some(r.digest.clone()))
     }
 
     pub fn forget(&mut self, path: &Path) -> Result<()> {
         self.trust.set(&self.file, path, None)
     }
 
-    pub fn listen(port: u16) -> Result<Self> {
-        let data = crate::local::data()?;
-        Self::bind(
-            endpoint(port)?,
-            data.join("srpc-trust.json"),
-            data.join("state.sqlite3"),
-        )
-    }
-
-    fn bind(path: PathBuf, file: PathBuf, db: PathBuf) -> Result<Self> {
+    // 2026-12-22 目的 从后台启动原应用入口，沿用旧客户端的发现地址和用户保存的信任。
+    // 思路 先加载信任文件，拿到同地址的锁后才移除旧套接字并绑定，避免与旧版本桌面争抢路径。
+    // 工作线程通过有界队列送出申请，并用信号量限制并发。Inbox 释放时通知该线程关闭，
+    // 由线程先通知活跃的工作任务回收各自终端，再移除套接字文件。
+    pub(super) fn bind(path: PathBuf, file: PathBuf, db: PathBuf) -> Result<Self> {
         let trust = Trust::load(&file)?;
         let lock = File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .open(path.with_extension("lock"))?;
-        lock.try_lock().context("S-RPC desktop already active")?;
+        lock.try_lock().context("S-RPC listener already active")?;
         if path.try_exists()? {
             fs::remove_file(&path)?;
         }
@@ -259,32 +281,45 @@ async fn handle(
     lifecycle.finish(result)
 }
 
+// 2026-12-22 目的 将获批的应用申请交给后台打开窗口，保留原客户端的消息顺序。
+// 思路 等待审批期间先送 PENDING。应用断开、后台监听停止或申请取消都以 Cancelled 收尾；
+// 人工拒绝和审批超时以 Denied 收尾。两类情况都尝试向应用写 DENIED，内部审计保留不同的终止原因。
+// 只有收到允许及对应的桌面环境，才发送 OPENING 并创建终端。
+// login 随后发送 LOGIN、等待 CONNECTED、交接数据管道并发送 RUNNING。
+// 申请套接字负责交接前的协调；交接完成后，工作线程根据 tmux 管道判断会话是否继续。
+// 这时的取消信号来自后台结束操作或后台监听停止，获批会话不会因为管理窗消失而收到取消信号。
 async fn open_terminal(
     stream: &mut UnixStream,
     program: &Program,
     lifecycle: &mut Lifecycle,
-    approved: oneshot::Receiver<bool>,
+    approved: oneshot::Receiver<Option<Environment>>,
     mut cancelled: oneshot::Receiver<()>,
     mut closing: watch::Receiver<()>,
 ) -> Result<Stage> {
     stream.write_all(b"PENDING\n").await?;
     let mut early = [0; 1];
-    let declined = tokio::select! {
+    let decision = tokio::select! {
         biased;
-        _ = closing.changed() => Some(Stage::Cancelled),
-        _ = &mut cancelled => Some(Stage::Cancelled),
-        _ = stream.read(&mut early) => Some(Stage::Cancelled),
+        _ = closing.changed() => Err(Stage::Cancelled),
+        _ = &mut cancelled => Err(Stage::Cancelled),
+        _ = stream.read(&mut early) => Err(Stage::Cancelled),
         answer = timeout(Duration::from_secs(180), approved) => {
-            (!matches!(answer, Ok(Ok(true)))).then_some(Stage::Denied)
+            match answer {
+                Ok(Ok(Some(environment))) => Ok(environment),
+                _ => Err(Stage::Denied),
+            }
         },
     };
-    if let Some(stage) = declined {
-        let _ = stream.write_all(b"DENIED\n").await;
-        return Ok(stage);
-    }
+    let environment = match decision {
+        Ok(environment) => environment,
+        Err(stage) => {
+            let _ = stream.write_all(b"DENIED\n").await;
+            return Ok(stage);
+        }
+    };
     lifecycle.set(Stage::Opening)?;
     stream.write_all(b"OPENING\n").await?;
-    let mut terminal = timeout(Duration::from_secs(5), Terminal::start()).await??;
+    let mut terminal = timeout(Duration::from_secs(5), Terminal::start(&environment)).await??;
     let result = tokio::select! {
         biased;
         _ = closing.changed() => Ok(Stage::Cancelled),
@@ -354,9 +389,12 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires tmux, a Rust compiler and Unix sockets"]
+    // 2026-12-22 目的 验证管理权迁移后，应用仍可使用原来的批准、拒绝和信任流程。
+    // 思路 用真实 Unix 套接字和测试程序走申请协议，核对拒绝、写入信任后放行以及同程序再次申请。
+    // 与此同时检查后台审计中的终止原因、登录阶段和指纹，并分别验证后台监听停止和应用申请套接字断开。
     async fn desktop_login_request() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let db = dir.path().join("audit.sqlite3");
+        let db = dir.path().join("state.sqlite3");
         let audit = crate::storage::Store::open(&db)?;
         let (app, address, mut inbox) = if let (Ok(app), Ok(port)) = (
             std::env::var("SRPC_TEST_APP"),
@@ -366,7 +404,11 @@ mod tests {
             (
                 app,
                 format!("http://127.0.0.1:{port}/api/mcp"),
-                Inbox::bind(endpoint(port)?, dir.path().join("trust.json"), db.clone())?,
+                Inbox::bind(
+                    endpoint(port)?,
+                    dir.path().join("srpc-trust.json"),
+                    db.clone(),
+                )?,
             )
         } else {
             let source = dir.path().join("client.rs");
@@ -379,7 +421,7 @@ mod tests {
                 fn main() {
                     let args: Vec<_> = env::args().collect();
                     if args[1] == "--tmux-portfolio-srpc-v1" {
-                        std::thread::sleep(std::time::Duration::from_millis(600));
+                        std::thread::sleep(std::time::Duration::from_secs(2));
                         return;
                     }
                     let mut stream = UnixStream::connect(&args[1]).unwrap();
@@ -415,7 +457,7 @@ mod tests {
             (
                 exe.display().to_string(),
                 path.display().to_string(),
-                Inbox::bind(path, dir.path().join("trust.json"), db.clone())?,
+                Inbox::bind(path, dir.path().join("srpc-trust.json"), db.clone())?,
             )
         };
         for index in 0..3 {
@@ -426,12 +468,13 @@ mod tests {
                 .spawn()?;
             let mut req = inbox.requests.recv_timeout(Duration::from_secs(12))?;
             assert_eq!(req.identity.path, Path::new(&app));
-            inbox.apply_trust(&mut req);
+            inbox.apply_trust(&mut req, &Environment::default());
             assert_eq!(req.pending(), index != 2);
             if index == 0 {
-                req.decide(false);
+                req.decide(None);
             } else if index == 1 {
-                inbox.remember(&mut req)?;
+                inbox.remember(&req)?;
+                req.decide(Some(Environment::default()));
             }
             let code = timeout(Duration::from_secs(25), requester.wait()).await??;
             ensure!(code.success(), "test client exited: {code}");
@@ -475,7 +518,7 @@ mod tests {
                 .kill_on_drop(true)
                 .spawn()?;
             let mut req = inbox.requests.recv_timeout(Duration::from_secs(8))?;
-            inbox.apply_trust(&mut req);
+            inbox.apply_trust(&mut req, &Environment::default());
             ensure!(timeout(Duration::from_secs(5), requester.wait())
                 .await??
                 .success());
@@ -493,7 +536,7 @@ mod tests {
                 .kill_on_drop(true)
                 .spawn()?;
             let mut req = inbox.requests.recv_timeout(Duration::from_secs(8))?;
-            inbox.apply_trust(&mut req);
+            inbox.apply_trust(&mut req, &Environment::default());
             timeout(Duration::from_secs(10), async {
                 while req.status.borrow().stage != Stage::Login {
                     req.status.changed().await?;
@@ -506,6 +549,77 @@ mod tests {
             assert!(timeout(Duration::from_secs(3), requester.wait())
                 .await??
                 .success());
+
+            // 2026-12-22 目的 验证两种窗口退出结果对应不同阶段。
+            // 思路 先让受信任程序完成交接，在程序仍运行的时间内移除首个桌面，
+            // 等待一次状态检查后登记替代桌面，断言原会话仍是 Running 且 ID 相同。
+            // 再用未受信任的程序路径发起申请。最后一个窗口退出时，此申请应收到 DENIED，
+            // 审计应留有同一申请从 srpc_requested 到 srpc_cancelled 的轨迹。
+            use crate::srpc::{desktop::Action, manager::Manager};
+            let mut manager = Manager::new(PathBuf::from(&address), dir.path().into());
+            manager.desktop_open("first".into(), Environment::default());
+            let mut requester = tokio::process::Command::new(&app)
+                .arg(&address)
+                .arg("2")
+                .kill_on_drop(true)
+                .spawn()?;
+            timeout(Duration::from_secs(10), async {
+                loop {
+                    manager.tick();
+                    if let Some(exit) = requester.try_wait()? {
+                        ensure!(exit.success(), "test client exited: {exit}");
+                        break;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await??;
+            let first = manager.manage("first", Action::Status)?.requests.remove(0);
+            assert_eq!(first.status.stage, Stage::Running);
+
+            manager.desktop_close("first");
+            sleep(Duration::from_millis(650)).await;
+            manager.desktop_open("replacement".into(), Environment::default());
+            let restored = manager
+                .manage("replacement", Action::Status)?
+                .requests
+                .remove(0);
+            assert_eq!(restored.identity.id, first.identity.id);
+            assert_eq!(restored.status.stage, Stage::Running);
+
+            let untrusted = dir.path().join("untrusted-client");
+            fs::copy(&app, &untrusted)?;
+            let mut requester = tokio::process::Command::new(&untrusted)
+                .arg(&address)
+                .arg("0")
+                .kill_on_drop(true)
+                .spawn()?;
+            let pending_id = timeout(Duration::from_secs(5), async {
+                loop {
+                    let state = manager.manage("replacement", Action::Status)?;
+                    if let Some(request) = state.requests.iter().find(|r| r.pending) {
+                        return Ok::<_, anyhow::Error>(request.identity.id.clone());
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await??;
+            manager.desktop_close("replacement");
+            assert!(timeout(Duration::from_secs(3), requester.wait())
+                .await??
+                .success());
+            let cancelled = timeout(Duration::from_secs(3), async {
+                loop {
+                    let history = audit.history(None, Some(&pending_id))?;
+                    if history[0]["event"] == "srpc_cancelled" {
+                        return Ok::<_, anyhow::Error>(history);
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await??;
+            assert_eq!(cancelled[1]["event"], "srpc_requested");
         }
         Ok(())
     }

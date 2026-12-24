@@ -234,6 +234,11 @@ pub struct Core {
     sessions: BTreeMap<String, Session>,
     requests: BTreeMap<String, Request>,
     transfers: Transfers,
+    // 2026-12-22 目的 让 S-RPC 会话和普通受管终端都由同一个后台进程持有。
+    // 思路 Core 保存 S-RPC Manager，Manager 分别持有应用申请和手动终端的句柄。
+    // 两类入口共享后台生命周期，但 S-RPC 不进入 Agent 可见的普通会话列表。
+    #[cfg(target_os = "linux")]
+    pub srpc: Option<crate::srpc::manager::Manager>,
     pub stopping: bool,
     service_id: String,
     url: String,
@@ -278,6 +283,11 @@ impl Core {
             sessions,
             requests: BTreeMap::new(),
             transfers: Transfers::default(),
+            // 2026-12-22 目的 用实际监听的端口注册 S-RPC 发现地址。
+            // 思路 Core 构造时暂不持有 Manager；真正的服务入口取得已绑定的端口后填入此字段。
+            // 因此单独构造 Core 的调用者也不必创建监听套接字。
+            #[cfg(target_os = "linux")]
+            srpc: None,
             stopping: false,
             service_id: uid(),
             url,
@@ -546,6 +556,13 @@ impl Core {
         Ok(())
     }
     pub async fn tick(&mut self) -> Result<()> {
+        // 2026-12-22 目的 让应用申请和监听状态的维护不依赖界面刷新。
+        // 思路 每次后台维护先驱动 S-RPC Manager 收取申请、处理监听状态和整理近期记录，
+        // 再继续普通 Agent 会话的到期检查、审批和终端维护。
+        #[cfg(target_os = "linux")]
+        if let Some(srpc) = &mut self.srpc {
+            srpc.tick();
+        }
         self.expire()?;
         self.review_tick().await?;
         for id in self.sessions.keys().cloned().collect::<Vec<_>>() {
@@ -1165,6 +1182,17 @@ impl Core {
         self.submit(agent, tool, a).await
     }
 
+    // 2026-12-22 目的 让现有升级流程识别活跃的 S-RPC 工作。
+    // 思路 有管理器时复用其未终止条目计数，否则返回零。
+    // 管理状态与停止前的空闲复核共用这个函数，避免预检和实际重启使用不同口径。
+    fn active_srpc_sessions(&self) -> usize {
+        #[cfg(target_os = "linux")]
+        if let Some(manager) = &self.srpc {
+            return manager.active_count();
+        }
+        0
+    }
+
     pub async fn manage(&mut self, action: Admin) -> Result<Value> {
         self.expire()?;
         ensure!(!self.stopping, "STOPPING");
@@ -1193,10 +1221,13 @@ impl Core {
                     json!({"requestId":id,"agent":r.agent,"client":user.name,"connected":user.since,"tool":r.tool,
                         "risk":r.verdict,"aiReviewState":r.ai,"args":r.preview(),"deadline":r.deadline,"workspace":self.sessions.get(r.session()).map(|s|&s.info().cwd)})
                 }).collect();
+                // 2026-12-22 目的 让重启确认窗口获知受影响的 S-RPC 数量。
+                // 思路 在现有本机管理状态中补充独立计数。普通终端列表仍用于展示可恢复的受管终端。
                 return Ok(
                     json!({"serviceVersion":crate::service::VERSION, "serviceId":self.service_id,
                         "protocolVersion":crate::service::PROTOCOL, "capabilities":crate::service::CAPABILITIES,
                         "activeTransfers":self.transfers.active_count(),
+                        "activeSrpcSessions":self.active_srpc_sessions(),
                         "url":self.url,"configPath":self.settings.path,"appearance":self.settings.appearance,"aiEnabled":self.policy.config.ai.enabled,"reviewMode":self.policy.config.review_mode,"sessions":sessions,"pending":pending,"agents":agents,"workspaces":self.db.workspaces()?}),
                 );
             }
@@ -1267,8 +1298,14 @@ impl Core {
                     "SERVICE_BUSY"
                 );
                 if idle_only {
+                    // 2026-12-22 目的 防止桌面预检后新登记的 S-RPC 会话被空闲升级结束。
+                    // 思路 在同一 Core 锁内将 S-RPC 活动数纳入 PrepareRestart 的最后一次空闲检查。
+                    // 计数覆盖 Manager 已登记且未终止的条目，Inbox 中尚未登记的排队请求不参与检查。
+                    // 用户明确确认的重启沿用手动路径，界面会先显示受影响的 S-RPC 会话数。
                     ensure!(
-                        self.sessions.is_empty() && self.agents.values().all(|a| a.disabled),
+                        self.sessions.is_empty()
+                            && self.agents.values().all(|a| a.disabled)
+                            && self.active_srpc_sessions() == 0,
                         "SERVICE_BUSY"
                     );
                 }
