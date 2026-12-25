@@ -10,16 +10,12 @@ Start a personal terminal, let an agent request its own `build` session, approve
 
 tmux portfolio runs on Linux under one local account. The desktop uses X11 or Wayland and OpenGL. The examples use Ubuntu 24.04, Bash and tmux 3.4. The packaged x86-64 binaries require glibc 2.39 or newer.
 
-<!--
-2026-12-22 Purpose Align the installation examples with the 0.5.4 session lifecycle update.
-Approach Use the new version in both package filenames. Readers still choose the command
-that matches the Debian package or portable archive they already have.
--->
+The [v0.5.15 release](https://github.com/wendeliu/tmux-portfolio/releases/tag/0.5.15) publishes an amd64 Debian package and its checksum, plus GitHub source archives. The source archives do not contain a ready-to-run portable binary. Download the package and checksum into the same directory; verify with `sha256sum -c tmux-portfolio_0.5.15_amd64.deb.sha256` before installing.
 
 | Starting point | How to launch |
 | --- | --- |
 | A Debian package | Run `sudo apt install ./tmux-portfolio_0.5.15_amd64.deb` in its directory. Open **tmux portfolio** from the applications menu. |
-| A portable archive | Extract `tmux-portfolio-0.5.15-linux-x86_64.tar.gz` into a writable directory. Run `./bin/tmux-portfolio` from that directory. |
+| A locally built portable archive | Generate it with the [packaging tool](README.md#cli-and-build); extract it into a writable directory and run `./bin/tmux-portfolio`. |
 | Source code | Install stable Rust and Cargo, then run the commands below. |
 
 ```bash
@@ -29,6 +25,8 @@ cd tmux-portfolio
 cargo build --locked --release
 ./target/release/tmux-portfolio
 ```
+
+The personal-terminal and manual-approval walkthrough below does not require a Portfolio model endpoint. Use an existing compatible MCP client for the approval walkthrough; leave AI auto-review and Terminal Copilot off unless you want to configure a model.
 
 The window starts the background service. The footer shows the connection status, MCP URL and review mode. On first launch, click the gear **设置** in the lower left and select **English** next to **语言 / Language**. The sidebar collapses to icons in narrow windows.
 

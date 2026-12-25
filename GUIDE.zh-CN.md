@@ -8,20 +8,16 @@
 
 ## 快速开始
 
-在项目目录构建，或解压便携包后直接运行 bin/tmux-portfolio。测试环境为 Ubuntu 24.04 x86_64，系统提供 /usr/bin/tmux 3.4 和 /bin/bash。预编译产物要求 glibc 2.39 或更新版本。桌面使用 X11 或 Wayland、OpenGL 和中文字体，推荐 fonts-noto-cjk。新窗口需要 GNOME Terminal，选择目录按钮需要 zenity，也可直接输入路径。
+可以安装 Debian 发行包，也可以从源码构建。测试环境为 Ubuntu 24.04 x86_64，系统提供 /usr/bin/tmux 3.4 和 /bin/bash。预编译产物要求 glibc 2.39 或更新版本。桌面使用 X11 或 Wayland、OpenGL 和中文字体，推荐 fonts-noto-cjk。新窗口需要 GNOME Terminal，选择目录按钮需要 zenity，也可直接输入路径。
 
 ### 安装和启动
 
-<!--
-2026-12-22 目的 让安装示例对应包含新会话生命周期的 0.5.4。
-思路 同步 Debian 和便携归档两种安装产物的版本号，
-保留原来按用户手头安装包选择命令的方式。
--->
+[v0.5.15 发行页](https://github.com/wendeliu/tmux-portfolio/releases/tag/0.5.15)提供 amd64 Debian 包、对应校验文件及 GitHub 源码压缩包。源码压缩包不是可直接运行的便携二进制包。请将 Debian 包和校验文件下载到同一目录，安装前执行 `sha256sum -c tmux-portfolio_0.5.15_amd64.deb.sha256`。
 
 | 来源 | 如何运行 |
 | --- | --- |
 | 已取得 Debian 包 | 在包所在目录运行 `sudo apt install ./tmux-portfolio_0.5.15_amd64.deb`，然后从应用菜单打开 **tmux portfolio** |
-| 已取得便携包 | 把 `tmux-portfolio-0.5.15-linux-x86_64.tar.gz` 解压到自己的可写目录，运行 `./bin/tmux-portfolio` |
+| 本地构建的便携包 | 使用[打包工具](README.md#cli-and-build)生成，解压到自己的可写目录，运行 `./bin/tmux-portfolio` |
 | 源码 | 准备稳定版 Rust 和 Cargo，在 Ubuntu 上执行下列命令 |
 
 ```bash
@@ -31,6 +27,8 @@ cd tmux-portfolio
 cargo build --locked --release
 ./target/release/tmux-portfolio
 ```
+
+下文的个人终端和手动审批演练无需配置 Portfolio 的模型接口。审批演练使用已有的兼容 MCP 客户端；如不需要模型功能，可保持 AI 自动审批和 Terminal Copilot 关闭。
 
 管理窗口会自动启动服务。底部显示「服务在线」、本机 MCP 地址和审批模式就可以开始。后文使用 `tmux-portfolio` 代表可执行文件。源码构建后可在当前终端执行 `export PATH="$PWD/target/release:$PATH"`。
 

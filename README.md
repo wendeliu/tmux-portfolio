@@ -119,7 +119,7 @@ cargo run --locked
 
 The desktop app starts the local service automatically. To switch from Chinese to English, click the gear (设置) at the bottom left and select **English** next to **语言 / Language**. Choose a workspace and select **New & connect** (新建并连接) to open a personal terminal. Closing the management window leaves tmux jobs running.
 
-For a packaged build, install the `.deb` and run `tmux-portfolio`, or extract the portable archive and run `./bin/tmux-portfolio`.
+For v0.5.15, download the Debian package and its checksum from the [release page](https://github.com/wendeliu/tmux-portfolio/releases/tag/0.5.15). Verify the checksum before installing the package, then run `tmux-portfolio`. The GitHub source archives require a build. A portable binary archive can be generated locally using the packaging tool below; it is not a published v0.5.15 release asset.
 
 ### Settings and upgrades
 
@@ -257,7 +257,7 @@ cargo run --locked
 
 管理窗口会自动启动本机服务。选择工作区，点击「新建并连接」即可打开个人终端。关闭管理窗口后，tmux 中的任务继续运行。
 
-已有发行包时，安装 `.deb` 后运行 `tmux-portfolio`，或解压便携包后运行 `./bin/tmux-portfolio`。
+v0.5.15 可从[发行页](https://github.com/wendeliu/tmux-portfolio/releases/tag/0.5.15)下载 Debian 包及其校验文件，校验后安装并运行 `tmux-portfolio`。GitHub 提供的源码压缩包需要编译。便携二进制包可通过下文打包工具在本地生成，但不是 v0.5.15 已发布的附件。
 
 ### 配置与升级
 
