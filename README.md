@@ -1,5 +1,153 @@
 # tmux portfolio
 
+**A terminal workspace for humans and AI agents.**
+
+Manage personal and agent tmux sessions from one native Linux desktop app. Use Terminal Copilot for interactive command suggestions and questions, or connect an MCP-compatible client such as Claude Code or Codex and review its terminal requests.
+
+**[Download the latest release](https://github.com/wendeliu/tmux-portfolio/releases/latest)** · [English guide](GUIDE.en.md) · [中文图文教程](GUIDE.zh-CN.md) · [中文介绍](#中文) · [MCP guide](MCP.md) · [MIT License](LICENSE)
+
+- **One workspace:** create, attach to, watch and manage personal or agent sessions.
+- **Terminal Copilot:** use `//` for editable command suggestions and `??` for questions while staying in your terminal. Configure a model first.
+- **Human in control:** review session and command requests by default, configure output redaction, take over or revoke access, and inspect audit history.
+
+![tmux portfolio approval screen showing an example request](preview/exec-en.png)
+
+*Existing project screenshot: an example request waiting for human approval.*
+
+**Get started on Linux:** the release targets x86_64 with glibc 2.39+, Bash, tmux 3.4+, and a UTF-8 locale (for example, Ubuntu 24.04). Install the release's Debian package or [build from source](#quick-start). For model-assisted features, configure a model endpoint in Settings.
+
+The MCP service is local by default. This app is **not an operating-system security sandbox**: commands run with your account's permissions, redaction may miss secrets, and review policies depend on how you configure them. See [the detailed controls](#control-what-ai-agents-can-see-and-run) before enabling agent access.
+
+## English
+
+**Manage your tmux terminals in one desktop window and control how AI agents use them.**
+
+### Terminal Copilot
+
+**Skip the flag lookup and the extra agent window.** In local Bash or over SSH, start with `//` to describe a task or `??` to ask a question right where you’re working.
+
+**`//` Turn one sentence into a pipeline**
+
+You log in to a server over SSH and find the disk nearly full. You know what you need, but the exact `find` and `sort` flags escape you. Type this at the prompt.
+
+```text
+//Show the 10 largest files under this directory, largest first, with sizes and paths
+```
+
+Press Enter once. Copilot replaces your request with an editable command. On Linux, you might see this suggestion.
+
+```bash
+find . -type f -printf '%s\t%p\n' | sort -nr | head -n 10 | numfmt --to=iec
+```
+
+Want the top 20 instead? Change `10` to `20`. **The command runs only when you press Enter again.**
+
+**`??` Keep working on the left and chat on the right**
+
+| Type in the terminal | Example sidebar reply |
+| --- | --- |
+| `??I deleted a huge log file. Why does df still show the same free space?` | A process may still have the file open. The space becomes available when the last process closes it. |
+| `??How do I find that process?` | Run `lsof +L1` to list deleted files that are still open. Check the `COMMAND` and `PID` columns. |
+
+Keep typing while you wait. Neither questions nor replies move focus. In v0.5.15, enter `??` alone to switch between the terminal and chat, or `??/close` to close the sidebar.
+
+**Leave the error on screen.** Enable **Advanced Copilot** and ask `??What should I check first for the error above?` Each question or command request includes up to 40 lines and 8 KiB of visible text from the main pane, redacted locally before sending. This option is off by default. Redaction can miss sensitive data. Chat follow-ups include up to six recent turns.
+
+**Get started** under **Settings → AI review API → Configure API**. Configure a model, enable **Terminal Copilot**, save and **create a new terminal**. Both prefixes must start at the first character of the input. Over SSH, look for the local `Copilot>` prompt before pressing Enter to avoid sending your question to the remote shell.
+
+[Copilot setup and examples](GUIDE.en.md#terminal-copilot) · [Copilot over SSH](GUIDE.en.md#copilot-over-ssh) · [Redaction walkthrough](GUIDE.en.md#redaction)
+
+Follow the [illustrated guide](GUIDE.en.md) to start your first session, [review a command](GUIDE.en.md#walkthrough) and [test redaction](GUIDE.en.md#redaction).
+
+### Manage terminals from one GUI
+
+The **Terminals** view (我的终端) brings personal and agent sessions together. See each terminal’s workspace, owner, activity, and connected clients at a glance. Create, attach to, watch, or end a session from the GUI. Your usual system terminal handles the interactive work.
+
+![The terminal list shows workspaces, session ownership, and connection controls](preview/light.png)
+
+For example, keep a development server running in one terminal while an agent runs tests in another. Select **Watch** (只读旁观) to follow the test output. If the test runner pauses at a menu, select **Connect** (连接) to take over. Make your selection, then press `Ctrl+b` followed by `d` to detach. The agent can continue in the same session.
+
+### Control what AI agents can see and run
+
+tmux portfolio provides a local Model Context Protocol (MCP) service between agents and tmux. **Output redaction helps keep private data out of agent responses. Reviewing commands before execution helps block malicious or unintended actions.**
+
+| Control | How it works |
+| --- | --- |
+| Session access | You or your configured AI reviewer can approve each new terminal after reviewing its purpose and workspace. Each terminal runs in a dedicated tmux instance. An agent can access only its assigned sessions through MCP. |
+| Privacy | Define keywords or regular expressions under **Policies → Redaction** (策略管理 → 脱密). Preview the result with sample text. For example, replace an internal hostname with `«DB_HOST»` in output sent to the agent. |
+| Command review | By default, you review each command before it runs. Inspect the command, its purpose, and the reasons for its risk rating. Set workspace-specific block rules and simulate a decision before running a command. |
+| File access | File tools operate within the approved workspace. Raw downloads preserve sensitive content and require separate approval. Large transfers support resumable chunks and SHA-256 verification. |
+| Takeover and revocation | A writable connection pauses agent input and cancels pending requests. **Revoke** (收回授权) stops further access while keeping jobs alive. **End session** (结束会话) terminates the session and its jobs. |
+| Audit history | Search approvals, commands and recorded terminal output by session. Export records as JSON or CSV. |
+
+For recurring tasks, configure allowlists and command templates. To let a model approve or reject all pending requests, including critical actions, open **Settings → AI review API → Configure API** and select **Local** or **External HTTPS**. Requests that the policy blocks are denied before review. [Test the endpoint and set instructions for each agent](GUIDE.en.md#ai-review).
+
+In **Agents**, click **Trust** to automatically approve new commands sent through that connection to its authorized terminals. Trusted commands bypass manual review, AI review, and ordinary blocklist rules. Hard blocklist rules still apply. Click **Revoke trust** to resume the configured review policy. Trust applies to the current MCP connection.
+
+Bash runs with your operating system account’s permissions. When reviewing a command, check which paths and external services it accesses, especially when it reads files or sends data elsewhere.
+
+### S-RPC and SSH terminal reuse
+
+**S-RPC (SSH Remote Procedure Call)** lets a trusted local program exchange data over an SSH session you establish manually. The Linux desktop can hand a dedicated tmux pane to one program for exclusive use. Rust clients can use `send` and `recv` for raw byte I/O or enable binary framing with a remote peer through `open_framed`. Each frame can carry up to 64 KiB.
+
+In TraceQt, enter the local MCP URL and request an S-RPC terminal. Select Allow once or Allow and trust in Portfolio. After manual SSH login, click Connected in TraceQt to hand over the terminal. Trust is scoped to the program path and digest and can be revoked in Settings.
+
+The manual workflow remains available.
+
+1. In **Settings → S-RPC · Trusted program**, select the client and open the login terminal.
+2. Log in to the target host, then press `Ctrl+b` followed by `d` to detach. Verify the client's SHA-256 digest and select **Authorize once**.
+3. To end the dedicated session, select **End login**, exit the client or close the management window.
+
+**Access scope.** The program has direct access to the terminal. tmux portfolio applies no per-message review, redaction or recording to this stream. MCP agents cannot request this channel and remain subject to their existing review and redaction policies.
+
+**S-RPC/1 multiplexing is still a draft.** The draft defines how multiple channels can share one login. Closing one channel leaves the others running. Each direction of each channel has its own receive window and cumulative acknowledgements, so a stalled channel leaves room for other traffic and heartbeats. A lost connection requires fresh authorization. Unconfirmed operations are never replayed automatically.
+
+[Local integration and echo test](S-RPC.md#english) · [Protocol abstract](S-RPC-v1.md#english) · [API contract](S-RPC-v1.md#api) · [Wire test vector](S-RPC-v1.md#example)
+
+### Quick start
+
+tmux portfolio is a native Rust desktop app and CLI for a single Linux user. Prebuilt packages target x86_64 with glibc 2.39 or newer. The example below uses Ubuntu 24.04, tmux 3.4, and Bash.
+
+Install stable Rust and Cargo first. If you already have the source, run the last command from the project root.
+
+```bash
+sudo apt install build-essential git tmux gnome-terminal zenity fonts-noto-cjk
+git clone https://github.com/wendeliu/tmux-portfolio.git
+cd tmux-portfolio
+cargo run --locked
+```
+
+The desktop app starts the local service automatically. To switch from Chinese to English, click the gear (设置) at the bottom left and select **English** next to **语言 / Language**. Choose a workspace and select **New & connect** (新建并连接) to open a personal terminal. Closing the management window leaves tmux jobs running.
+
+For a packaged build, install the `.deb` and run `tmux-portfolio`, or extract the portable archive and run `./bin/tmux-portfolio`.
+
+### Settings and upgrades
+
+The service saves language, theme, port, approval policies, redaction rules and AI review settings in **`tmux-portfolio.json` beside the executable**. The bottom of Settings shows the active path. Development builds use `target/debug/tmux-portfolio.json` by default. For a read-only installation directory, the service uses the user data directory, normally `~/.local/share/tmuxserver/`.
+
+At launch, the desktop checks the service version and protocol capabilities. It upgrades an idle older service automatically and offers a safe restart for active sessions. **Settings → Background service → Restart background service** also works when versions match. Running tmux tasks and the MCP URL survive the restart. Agents must reconnect. See [Service upgrades and restarts](GUIDE.en.md#service-upgrades-and-restarts).
+
+When migrating from an unrecognized early tmuxserver release, run the old `tmuxserver stop` command before opening the new version. The first launch imports existing policy, language and theme settings when creating the JSON file. Install the new `tmux-portfolio` Skill in Settings if you use agents. Stop the service before editing the file and restart it afterwards. Keep the file private because it contains redaction keywords.
+
+### Connect Claude Code, Codex, or another MCP client
+
+1. Open [Settings](preview/settings-en.png) (设置) at the bottom left. Under **Agent connection** (Agent 连接), select **Install Skill** (安装 Skill) and choose Claude Code, Codex, or a custom directory.
+2. Select **Copy MCP URL** (复制 MCP 地址) and add a stateful Streamable HTTP server in your client. The default URL is `http://127.0.0.1:17300/api/mcp`. By default, you approve access locally, without a login or API key.
+3. Select **Copy prompt** (复制提示词) and paste it into an agent session that has loaded the skill. Each `shell.open` request requires a `purpose` and the absolute project path in `workspace`.
+4. Open **Approvals** (待审批), check the purpose and requested workspace, then approve. The agent will report the session ID, alias, and workspace.
+
+![Review the requested workspace, purpose and deadline before creating a Bash session](preview/open-en.png)
+
+Approved commands go directly to tmux. Agents use `shell.capture` for the current screen or `shell.recv` for new lines and interpret the results themselves.
+
+Agents can call `relay.help` before requesting a terminal. Pass `{}` for all 24 tools, `{"tool":"shell.exec"}` for an execution example, or `{"error":"SESSION_EXCLUSIVE"}` for guidance during a human takeover.
+
+### Language, appearance and guides
+
+Select **简体中文** or **English** under **Settings → Appearance**. The interface and **Copy prompt** text switch immediately. Click a thumbnail to switch to **Dark**, **Light**, **Retro XP** or **macOS**. The app remembers both preferences across restarts. [Settings screenshot](preview/settings-en.png)
+
+[Illustrated English guide](GUIDE.en.md) · [中文图文教程](GUIDE.zh-CN.md) · [MCP guide in Chinese](MCP.md) · [Bundled skill](skills/tmux-portfolio/SKILL.md)
+
 ## Terminal Copilot · v0.5.15
 
 **复杂命令不用背，遇到报错也不用另开一个 Agent。** 在本地 Bash 或 SSH 里，`//` 帮你写命令，`??` 让你边操作边提问。[English examples](#terminal-copilot)
@@ -137,136 +285,6 @@ Agent 可以在申请终端前调用 `relay.help`。传 `{}` 查看全部 24 个
 打开左下角的「设置」，在「外观」中选择「简体中文」或「English」。界面和「复制提示词」会立即切换语言。点击主题缩略图可切换深色、浅色、复古 XP 或 macOS。程序会分别记住语言和主题。 [设置截图](preview/settings.png)
 
 [完整使用指南](GUIDE.zh-CN.md) · [Agent MCP 指南](MCP.md) · [内置 Skill](skills/tmux-portfolio/SKILL.md) · [命令行与构建](#cli-and-build)
-
-## English
-
-**Manage your tmux terminals in one desktop window and control how AI agents use them.**
-
-### Terminal Copilot
-
-**Skip the flag lookup and the extra agent window.** In local Bash or over SSH, start with `//` to describe a task or `??` to ask a question right where you’re working.
-
-**`//` Turn one sentence into a pipeline**
-
-You log in to a server over SSH and find the disk nearly full. You know what you need, but the exact `find` and `sort` flags escape you. Type this at the prompt.
-
-```text
-//Show the 10 largest files under this directory, largest first, with sizes and paths
-```
-
-Press Enter once. Copilot replaces your request with an editable command. On Linux, you might see this suggestion.
-
-```bash
-find . -type f -printf '%s\t%p\n' | sort -nr | head -n 10 | numfmt --to=iec
-```
-
-Want the top 20 instead? Change `10` to `20`. **The command runs only when you press Enter again.**
-
-**`??` Keep working on the left and chat on the right**
-
-| Type in the terminal | Example sidebar reply |
-| --- | --- |
-| `??I deleted a huge log file. Why does df still show the same free space?` | A process may still have the file open. The space becomes available when the last process closes it. |
-| `??How do I find that process?` | Run `lsof +L1` to list deleted files that are still open. Check the `COMMAND` and `PID` columns. |
-
-Keep typing while you wait. Neither questions nor replies move focus. In v0.5.15, enter `??` alone to switch between the terminal and chat, or `??/close` to close the sidebar.
-
-**Leave the error on screen.** Enable **Advanced Copilot** and ask `??What should I check first for the error above?` Each question or command request includes up to 40 lines and 8 KiB of visible text from the main pane, redacted locally before sending. This option is off by default. Redaction can miss sensitive data. Chat follow-ups include up to six recent turns.
-
-**Get started** under **Settings → AI review API → Configure API**. Configure a model, enable **Terminal Copilot**, save and **create a new terminal**. Both prefixes must start at the first character of the input. Over SSH, look for the local `Copilot>` prompt before pressing Enter to avoid sending your question to the remote shell.
-
-[Copilot setup and examples](GUIDE.en.md#terminal-copilot) · [Copilot over SSH](GUIDE.en.md#copilot-over-ssh) · [Redaction walkthrough](GUIDE.en.md#redaction)
-
-Follow the [illustrated guide](GUIDE.en.md) to start your first session, [review a command](GUIDE.en.md#walkthrough) and [test redaction](GUIDE.en.md#redaction).
-
-### Manage terminals from one GUI
-
-The **Terminals** view (我的终端) brings personal and agent sessions together. See each terminal’s workspace, owner, activity, and connected clients at a glance. Create, attach to, watch, or end a session from the GUI. Your usual system terminal handles the interactive work.
-
-![The terminal list shows workspaces, session ownership, and connection controls](preview/light.png)
-
-For example, keep a development server running in one terminal while an agent runs tests in another. Select **Watch** (只读旁观) to follow the test output. If the test runner pauses at a menu, select **Connect** (连接) to take over. Make your selection, then press `Ctrl+b` followed by `d` to detach. The agent can continue in the same session.
-
-### Control what AI agents can see and run
-
-tmux portfolio provides a local Model Context Protocol (MCP) service between agents and tmux. **Output redaction helps keep private data out of agent responses. Reviewing commands before execution helps block malicious or unintended actions.**
-
-| Control | How it works |
-| --- | --- |
-| Session access | You or your configured AI reviewer can approve each new terminal after reviewing its purpose and workspace. Each terminal runs in a dedicated tmux instance. An agent can access only its assigned sessions through MCP. |
-| Privacy | Define keywords or regular expressions under **Policies → Redaction** (策略管理 → 脱密). Preview the result with sample text. For example, replace an internal hostname with `«DB_HOST»` in output sent to the agent. |
-| Command review | By default, you review each command before it runs. Inspect the command, its purpose, and the reasons for its risk rating. Set workspace-specific block rules and simulate a decision before running a command. |
-| File access | File tools operate within the approved workspace. Raw downloads preserve sensitive content and require separate approval. Large transfers support resumable chunks and SHA-256 verification. |
-| Takeover and revocation | A writable connection pauses agent input and cancels pending requests. **Revoke** (收回授权) stops further access while keeping jobs alive. **End session** (结束会话) terminates the session and its jobs. |
-| Audit history | Search approvals, commands and recorded terminal output by session. Export records as JSON or CSV. |
-
-For recurring tasks, configure allowlists and command templates. To let a model approve or reject all pending requests, including critical actions, open **Settings → AI review API → Configure API** and select **Local** or **External HTTPS**. Requests that the policy blocks are denied before review. [Test the endpoint and set instructions for each agent](GUIDE.en.md#ai-review).
-
-In **Agents**, click **Trust** to automatically approve new commands sent through that connection to its authorized terminals. Trusted commands bypass manual review, AI review, and ordinary blocklist rules. Hard blocklist rules still apply. Click **Revoke trust** to resume the configured review policy. Trust applies to the current MCP connection.
-
-Bash runs with your operating system account’s permissions. When reviewing a command, check which paths and external services it accesses, especially when it reads files or sends data elsewhere.
-
-### S-RPC and SSH terminal reuse
-
-**S-RPC (SSH Remote Procedure Call)** lets a trusted local program exchange data over an SSH session you establish manually. The Linux desktop can hand a dedicated tmux pane to one program for exclusive use. Rust clients can use `send` and `recv` for raw byte I/O or enable binary framing with a remote peer through `open_framed`. Each frame can carry up to 64 KiB.
-
-In TraceQt, enter the local MCP URL and request an S-RPC terminal. Select Allow once or Allow and trust in Portfolio. After manual SSH login, click Connected in TraceQt to hand over the terminal. Trust is scoped to the program path and digest and can be revoked in Settings.
-
-The manual workflow remains available.
-
-1. In **Settings → S-RPC · Trusted program**, select the client and open the login terminal.
-2. Log in to the target host, then press `Ctrl+b` followed by `d` to detach. Verify the client's SHA-256 digest and select **Authorize once**.
-3. To end the dedicated session, select **End login**, exit the client or close the management window.
-
-**Access scope.** The program has direct access to the terminal. tmux portfolio applies no per-message review, redaction or recording to this stream. MCP agents cannot request this channel and remain subject to their existing review and redaction policies.
-
-**S-RPC/1 multiplexing is still a draft.** The draft defines how multiple channels can share one login. Closing one channel leaves the others running. Each direction of each channel has its own receive window and cumulative acknowledgements, so a stalled channel leaves room for other traffic and heartbeats. A lost connection requires fresh authorization. Unconfirmed operations are never replayed automatically.
-
-[Local integration and echo test](S-RPC.md#english) · [Protocol abstract](S-RPC-v1.md#english) · [API contract](S-RPC-v1.md#api) · [Wire test vector](S-RPC-v1.md#example)
-
-### Quick start
-
-tmux portfolio is a native Rust desktop app and CLI for a single Linux user. Prebuilt packages target x86_64 with glibc 2.39 or newer. The example below uses Ubuntu 24.04, tmux 3.4, and Bash.
-
-Install stable Rust and Cargo first. If you already have the source, run the last command from the project root.
-
-```bash
-sudo apt install build-essential git tmux gnome-terminal zenity fonts-noto-cjk
-git clone https://github.com/wendeliu/tmux-portfolio.git
-cd tmux-portfolio
-cargo run --locked
-```
-
-The desktop app starts the local service automatically. To switch from Chinese to English, click the gear (设置) at the bottom left and select **English** next to **语言 / Language**. Choose a workspace and select **New & connect** (新建并连接) to open a personal terminal. Closing the management window leaves tmux jobs running.
-
-For a packaged build, install the `.deb` and run `tmux-portfolio`, or extract the portable archive and run `./bin/tmux-portfolio`.
-
-### Settings and upgrades
-
-The service saves language, theme, port, approval policies, redaction rules and AI review settings in **`tmux-portfolio.json` beside the executable**. The bottom of Settings shows the active path. Development builds use `target/debug/tmux-portfolio.json` by default. For a read-only installation directory, the service uses the user data directory, normally `~/.local/share/tmuxserver/`.
-
-At launch, the desktop checks the service version and protocol capabilities. It upgrades an idle older service automatically and offers a safe restart for active sessions. **Settings → Background service → Restart background service** also works when versions match. Running tmux tasks and the MCP URL survive the restart. Agents must reconnect. See [Service upgrades and restarts](GUIDE.en.md#service-upgrades-and-restarts).
-
-When migrating from an unrecognized early tmuxserver release, run the old `tmuxserver stop` command before opening the new version. The first launch imports existing policy, language and theme settings when creating the JSON file. Install the new `tmux-portfolio` Skill in Settings if you use agents. Stop the service before editing the file and restart it afterwards. Keep the file private because it contains redaction keywords.
-
-### Connect Claude Code, Codex, or another MCP client
-
-1. Open [Settings](preview/settings-en.png) (设置) at the bottom left. Under **Agent connection** (Agent 连接), select **Install Skill** (安装 Skill) and choose Claude Code, Codex, or a custom directory.
-2. Select **Copy MCP URL** (复制 MCP 地址) and add a stateful Streamable HTTP server in your client. The default URL is `http://127.0.0.1:17300/api/mcp`. By default, you approve access locally, without a login or API key.
-3. Select **Copy prompt** (复制提示词) and paste it into an agent session that has loaded the skill. Each `shell.open` request requires a `purpose` and the absolute project path in `workspace`.
-4. Open **Approvals** (待审批), check the purpose and requested workspace, then approve. The agent will report the session ID, alias, and workspace.
-
-![Review the requested workspace, purpose and deadline before creating a Bash session](preview/open-en.png)
-
-Approved commands go directly to tmux. Agents use `shell.capture` for the current screen or `shell.recv` for new lines and interpret the results themselves.
-
-Agents can call `relay.help` before requesting a terminal. Pass `{}` for all 24 tools, `{"tool":"shell.exec"}` for an execution example, or `{"error":"SESSION_EXCLUSIVE"}` for guidance during a human takeover.
-
-### Language, appearance and guides
-
-Select **简体中文** or **English** under **Settings → Appearance**. The interface and **Copy prompt** text switch immediately. Click a thumbnail to switch to **Dark**, **Light**, **Retro XP** or **macOS**. The app remembers both preferences across restarts. [Settings screenshot](preview/settings-en.png)
-
-[Illustrated English guide](GUIDE.en.md) · [中文图文教程](GUIDE.zh-CN.md) · [MCP guide in Chinese](MCP.md) · [Bundled skill](skills/tmux-portfolio/SKILL.md)
 
 ## CLI and build
 
